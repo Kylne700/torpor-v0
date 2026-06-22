@@ -434,4 +434,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-No license has been selected yet. Until a license is added, reuse rights are not granted.
+Apache-2.0. See [LICENSE](LICENSE).
