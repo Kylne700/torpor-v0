@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::Result;
 use crate::TorporError;
 use crate::archive_store::{
-    ArchivedFile, read_verified_workspace_archive, write_workspace_archive,
+    ArchivedFile, WORKSPACE_ARCHIVE_NAME, WorkspaceArchiveFile, read_verified_workspace_archive,
+    write_workspace_archive, write_workspace_archive_from_files,
 };
 use crate::branches::{
     is_internal_staging_dir_name, storage_safe_active_branch_id, storage_safe_timeline_branch_id,
@@ -36,6 +37,57 @@ pub struct CreatedCheckpoint {
 
 pub fn create_checkpoint(project: &Project, message: &str) -> Result<CreatedCheckpoint> {
     create_checkpoint_with_priority(project, Priority::full(), message)
+}
+
+pub fn export_checkpoint_archive(
+    project: &Project,
+    branch_id: BranchId,
+    checkpoint_id: CheckpointId,
+    archive_path: &Path,
+) -> Result<ArchiveRefSummary> {
+    project.ensure_active()?;
+    let (backup_dir, manifest) = read_checkpoint_manifest(project, &branch_id, &checkpoint_id)?;
+    let files = workspace_archive_files_for_manifest(project, &manifest)?;
+    let archive_manifest_path = archive_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(WORKSPACE_ARCHIVE_NAME);
+    let archive = write_workspace_archive_from_files(archive_path, archive_manifest_path, &files)?;
+    let archived_files = read_verified_workspace_archive(archive_path, &archive)?;
+    verify_archive_matches_manifest_files(&archived_files, &manifest.files)?;
+    verify_manifest_archives(&backup_dir, &manifest)?;
+    Ok(archive)
+}
+
+pub fn pin_checkpoint_archive(
+    project: &Project,
+    branch_id: BranchId,
+    checkpoint_id: CheckpointId,
+) -> Result<ArchiveRefSummary> {
+    project.ensure_active()?;
+    let (backup_dir, manifest) = read_checkpoint_manifest(project, &branch_id, &checkpoint_id)?;
+    let archive_path = backup_dir.join(WORKSPACE_ARCHIVE_NAME);
+    if let Some(archive) = manifest
+        .archives
+        .iter()
+        .find(|archive| archive.path == WORKSPACE_ARCHIVE_NAME)
+    {
+        read_verified_workspace_archive(&archive_path, archive)?;
+        return Ok(archive.clone());
+    }
+
+    let files = workspace_archive_files_for_manifest(project, &manifest)?;
+    let archive =
+        write_workspace_archive_from_files(&archive_path, WORKSPACE_ARCHIVE_NAME, &files)?;
+    let mut archives = manifest.archives.clone();
+    archives.retain(|existing| existing.path != WORKSPACE_ARCHIVE_NAME);
+    archives.push(archive.clone());
+    let updated_manifest = manifest.with_archives(archives);
+    write_manifest_atomically(&backup_dir.join("manifest.json"), &updated_manifest)?;
+    let verified_manifest =
+        CheckpointManifest::read_verified_manifest(backup_dir.join("manifest.json"))?;
+    verify_manifest_archives(&backup_dir, &verified_manifest)?;
+    Ok(archive)
 }
 
 pub fn create_checkpoint_with_priority(
@@ -566,6 +618,11 @@ pub(crate) fn manifest_file_path_key(path: &Path) -> Result<String> {
 }
 
 fn verify_manifest_file(project: &Project, file: &CheckpointFile) -> Result<()> {
+    let reconstructed = reconstruct_file_from_raw_chunks(project, file)?;
+    verify_reconstructed_manifest_file(file, &reconstructed)
+}
+
+fn reconstruct_file_from_raw_chunks(project: &Project, file: &CheckpointFile) -> Result<Vec<u8>> {
     let mut reconstructed = Vec::new();
     for chunk_id in &file.chunks {
         let prefix = chunk_prefix(chunk_id)?;
@@ -577,22 +634,7 @@ fn verify_manifest_file(project: &Project, file: &CheckpointFile) -> Result<()> 
         let chunk_bytes = read_verified_chunk_file(&chunk_path, chunk_id)?;
         reconstructed.extend_from_slice(&chunk_bytes);
     }
-
-    if reconstructed.len() as u64 != file.len {
-        return Err(TorporError::Integrity(format!(
-            "checkpoint file length mismatch for {}",
-            file.path
-        )));
-    }
-    let reconstructed_hash = blake3::hash(&reconstructed).to_hex().to_string();
-    if reconstructed_hash != file.hash {
-        return Err(TorporError::Integrity(format!(
-            "checkpoint file hash mismatch for {}",
-            file.path
-        )));
-    }
-
-    Ok(())
+    Ok(reconstructed)
 }
 
 fn verify_manifest_file_v2(project: &Project, file: &CheckpointFile) -> Result<()> {
@@ -791,7 +833,7 @@ fn write_v2_checkpoint_to_staging(
 
     verify_v2_manifest_files(project, &files)?;
 
-    let archives = vec![write_workspace_archive(staging_dir, &entries)?];
+    let archives = Vec::new();
     let manifest = CheckpointManifest::new_with_archives(
         checkpoint_id.clone(),
         branch_id.clone(),
@@ -804,6 +846,78 @@ fn write_v2_checkpoint_to_staging(
     let manifest_path = staging_dir.join("manifest.json");
     fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
     CheckpointManifest::read_verified_manifest(&manifest_path)
+}
+
+fn read_checkpoint_manifest(
+    project: &Project,
+    branch_id: &BranchId,
+    checkpoint_id: &CheckpointId,
+) -> Result<(PathBuf, CheckpointManifest)> {
+    let branch_id = storage_safe_timeline_branch_id(branch_id.as_str())?;
+    storage_safe_checkpoint_id("checkpoint", checkpoint_id.as_str())?;
+    let backup_dir = project
+        .torpor_dir
+        .join("timelines")
+        .join(branch_id.as_str())
+        .join("backups")
+        .join(checkpoint_id.as_str());
+    let manifest_path = backup_dir.join("manifest.json");
+    if !manifest_path.is_file() {
+        return Err(TorporError::Integrity(format!(
+            "checkpoint manifest missing: {}/{}",
+            branch_id.as_str(),
+            checkpoint_id.as_str()
+        )));
+    }
+    let manifest = CheckpointManifest::read_verified_manifest(&manifest_path)?;
+    if manifest.branch_id != branch_id || manifest.checkpoint_id != *checkpoint_id {
+        return Err(TorporError::Integrity(format!(
+            "checkpoint manifest identity mismatch: {}/{}",
+            branch_id.as_str(),
+            checkpoint_id.as_str()
+        )));
+    }
+    Ok((backup_dir, manifest))
+}
+
+fn workspace_archive_files_for_manifest(
+    project: &Project,
+    manifest: &CheckpointManifest,
+) -> Result<Vec<WorkspaceArchiveFile>> {
+    validate_manifest_restore_paths(manifest)?;
+    let mut files = Vec::with_capacity(manifest.files.len());
+    for file in &manifest.files {
+        let bytes = match manifest.storage_format() {
+            StorageFormat::V1 => reconstruct_file_from_raw_chunks(project, file)?,
+            StorageFormat::V2 => reconstruct_file_from_v2_chunks(project, file)?,
+        };
+        verify_reconstructed_manifest_file(file, &bytes)?;
+        files.push(WorkspaceArchiveFile {
+            path: file.path.clone(),
+            bytes,
+        });
+    }
+    Ok(files)
+}
+
+fn write_manifest_atomically(path: &Path, manifest: &CheckpointManifest) -> Result<()> {
+    let temp_path = path.with_file_name(format!(
+        "{}.{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("manifest.json"),
+        Uuid::new_v4()
+    ));
+    fs::write(&temp_path, serde_json::to_string_pretty(manifest)?)?;
+    let verified = CheckpointManifest::read_verified_manifest(&temp_path)?;
+    if verified != *manifest {
+        let _ = fs::remove_file(&temp_path);
+        return Err(TorporError::Integrity(
+            "manifest write verification mismatch".to_string(),
+        ));
+    }
+    fs::rename(temp_path, path)?;
+    Ok(())
 }
 
 fn v2_chunk_exists(project: &Project, chunk: &Chunk) -> Result<bool> {

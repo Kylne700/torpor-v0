@@ -176,6 +176,19 @@ impl CheckpointManifest {
 
     pub fn with_storage_format(mut self, storage_format: StorageFormat) -> Self {
         self.storage_format = Some(storage_format);
+        self.recompute_integrity();
+        self
+    }
+
+    pub fn with_archives(mut self, mut archives: Vec<ArchiveRefSummary>) -> Self {
+        archives.sort_by(|a, b| a.path.cmp(&b.path));
+        self.archives = archives;
+        self.recompute_integrity();
+        self
+    }
+
+    fn recompute_integrity(&mut self) {
+        self.merkle_root = merkle_root_for_files(&self.files, &self.packs, &self.archives);
         self.manifest_hash = manifest_hash_for(ManifestHashParts {
             checkpoint_id: &self.checkpoint_id,
             branch_id: &self.branch_id,
@@ -187,7 +200,6 @@ impl CheckpointManifest {
             storage_format: self.storage_format,
             merkle_root: &self.merkle_root,
         });
-        self
     }
 
     pub fn from_json_verified(json: &str) -> Result<Self> {

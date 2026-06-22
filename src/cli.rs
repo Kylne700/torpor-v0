@@ -1,12 +1,12 @@
 use clap::{Args, Parser, Subcommand};
 use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::Result;
 use crate::branches::list_branch_names;
 use crate::checkpoints::{
-    create_checkpoint_with_priority, list_checkpoint_ids, list_checkpoint_ids_for_branch,
-    verify_project,
+    create_checkpoint_with_priority, export_checkpoint_archive, list_checkpoint_ids,
+    list_checkpoint_ids_for_branch, pin_checkpoint_archive, verify_project,
 };
 use crate::claude_hooks::{mark_dirty_from_stdin, stop_from_stdin};
 use crate::codex::{ensure_supported_cli, run_supported_cli};
@@ -15,6 +15,7 @@ use crate::project::{CheckpointMode, Project, effective_auto_checkpoint_priority
 use crate::restore::travel_to_checkpoint;
 use crate::reveal::build_reveal_at_level;
 use crate::types::{BranchId, CheckpointId, Priority};
+use crate::{Result, TorporError};
 
 #[derive(Debug, Parser)]
 #[command(name = "torpor")]
@@ -26,18 +27,37 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(about = "Set up Torpor checkpointing for the current project")]
     Setup(SetupArgs),
+    #[command(about = "Activate Torpor in the current project")]
     On,
+    #[command(about = "Disable Torpor while keeping existing history")]
     Off,
+    #[command(about = "Show the current Torpor project state")]
     Status,
+    #[command(about = "Diagnose setup, storage paths, and next steps")]
+    Doctor,
+    #[command(about = "Run a supported agent CLI through Torpor transcript capture")]
     Run(RunArgs),
+    #[command(about = "Save a verified checkpoint")]
     Save(SaveArgs),
+    #[command(about = "Write a portable archive for a checkpoint without pinning it")]
+    Export(ExportArgs),
+    #[command(about = "Pin a portable workspace archive inside a checkpoint")]
+    PinArchive(PinArchiveArgs),
+    #[command(about = "Restore a checkpoint and continue on a new branch")]
     Travel(TravelArgs),
+    #[command(about = "List timeline branches")]
     Branches,
+    #[command(about = "List checkpoints in the active branch")]
     Checkpoints,
+    #[command(about = "Show compact recovery evidence for the current branch")]
     Reveal(RevealArgs),
+    #[command(about = "Inspect Torpor storage usage")]
     Storage(StorageArgs),
+    #[command(about = "Verify stored checkpoints, graph metadata, and restore safety")]
     Verify,
+    #[command(about = "Run the Torpor stdio MCP server")]
     Mcp,
     #[command(hide = true)]
     ClaudeHookMarkDirty,
@@ -47,37 +67,61 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
-    #[arg(long)]
+    #[arg(long, help = "Checkpoint mode: manual, automatic, or hybrid")]
     pub mode: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Default safety profile for checkpoint priority")]
     pub profile: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    #[arg(help = "Agent CLI to run, such as codex or claude")]
     pub cli: String,
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        help = "Arguments passed through to the wrapped CLI"
+    )]
     pub args: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct SaveArgs {
-    #[arg(long, default_value_t = 5)]
+    #[arg(long, default_value_t = 5, help = "Checkpoint priority from 1 to 5")]
     pub priority: u8,
+    #[arg(help = "Short checkpoint message")]
     pub message: String,
 }
 
 #[derive(Debug, Args)]
+pub struct ExportArgs {
+    #[arg(long, help = "Timeline branch containing the checkpoint")]
+    pub branch: String,
+    #[arg(long, help = "Checkpoint id to export, for example main-0001")]
+    pub checkpoint: String,
+    #[arg(long, help = "Output path for the portable .tar.zst archive")]
+    pub archive: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct PinArchiveArgs {
+    #[arg(long, help = "Timeline branch containing the checkpoint")]
+    pub branch: String,
+    #[arg(long, help = "Checkpoint id to pin, for example main-0001")]
+    pub checkpoint: String,
+}
+
+#[derive(Debug, Args)]
 pub struct TravelArgs {
-    #[arg(long)]
+    #[arg(long, help = "Timeline branch to restore from")]
     pub branch: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Checkpoint id to restore")]
     pub checkpoint: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct RevealArgs {
-    #[arg(long, default_value_t = 5)]
+    #[arg(long, default_value_t = 5, help = "Evidence level from 1 to 5")]
     pub level: u8,
 }
 
@@ -89,6 +133,7 @@ pub struct StorageArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StorageCommand {
+    #[command(about = "Report storage usage for Torpor objects and timelines")]
     Report,
 }
 
@@ -125,9 +170,7 @@ pub fn dispatch(cli: Cli) -> Result<()> {
                 effective_auto_checkpoint_priority(&config)
             );
             println!("compression: {}", config.compression_enabled);
-            println!(
-                "next: use Torpor status, done, or checkpoints from the installed Codex or Claude Code skill"
-            );
+            println!("next: run `torpor doctor`, then `torpor save \"safe checkpoint\"`");
         }
         Command::Off => {
             project.set_active(false)?;
@@ -139,12 +182,17 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         Command::Status => {
             let config = project.read_config()?;
             println!("active: {}", config.active);
+            println!("torpor dir: {}", project.torpor_dir.display());
             println!("active branch: {}", config.active_branch);
             println!("checkpoint mode: {}", config.checkpoint_mode);
             println!(
                 "auto checkpoint priority: {}",
                 effective_auto_checkpoint_priority(&config)
             );
+            println!("storage format: v{}", config.storage_format_version);
+        }
+        Command::Doctor => {
+            print_doctor(&project)?;
         }
         Command::Save(args) => {
             let checkpoint = create_checkpoint_with_priority(
@@ -153,6 +201,26 @@ pub fn dispatch(cli: Cli) -> Result<()> {
                 &args.message,
             )?;
             println!("checkpoint saved: {}", checkpoint.id.as_str());
+        }
+        Command::Export(args) => {
+            export_checkpoint_archive(
+                &project,
+                BranchId::new(args.branch),
+                CheckpointId::new(args.checkpoint),
+                &args.archive,
+            )?;
+            println!("archive exported: {}", args.archive.display());
+        }
+        Command::PinArchive(args) => {
+            pin_checkpoint_archive(
+                &project,
+                BranchId::new(args.branch.clone()),
+                CheckpointId::new(args.checkpoint.clone()),
+            )?;
+            println!(
+                "archive pinned: {}/{}/workspace.tar.zst",
+                args.branch, args.checkpoint
+            );
         }
         Command::Run(args) => {
             ensure_supported_cli(&args.cli)?;
@@ -216,6 +284,66 @@ pub fn dispatch(cli: Cli) -> Result<()> {
 struct ResolvedSetup {
     mode: CheckpointMode,
     auto_checkpoint_priority: u8,
+}
+
+fn print_doctor(project: &Project) -> Result<()> {
+    println!("project root: {}", project.root.display());
+    println!("torpor dir: {}", project.torpor_dir.display());
+
+    match project.read_config() {
+        Ok(config) => {
+            println!("config: present");
+            println!("active: {}", config.active);
+            println!("active branch: {}", config.active_branch);
+            println!("checkpoint mode: {}", config.checkpoint_mode);
+            println!(
+                "auto checkpoint priority: {}",
+                effective_auto_checkpoint_priority(&config)
+            );
+            println!(
+                "escape checkpoint priority: {}",
+                config.escape_checkpoint_priority
+            );
+            println!("storage format: v{}", config.storage_format_version);
+            println!("compression: {}", config.compression_enabled);
+            print_path_state(
+                "graph events",
+                &project.torpor_dir.join("graph/events.jsonl"),
+            );
+            print_path_state(
+                "graph timelines",
+                &project.torpor_dir.join("graph/timelines.jsonl"),
+            );
+            print_path_state("object packs", &project.torpor_dir.join("objects/packs"));
+            print_path_state(
+                "active backups",
+                &project
+                    .torpor_dir
+                    .join("timelines")
+                    .join(&config.active_branch)
+                    .join("backups"),
+            );
+            if config.active {
+                println!("next: run `torpor save \"safe checkpoint\"` or `torpor verify`");
+            } else {
+                println!("next: run `torpor on` or `torpor setup` to reactivate");
+            }
+        }
+        Err(TorporError::ProjectInactive) => {
+            println!("config: missing");
+            println!("active: false");
+            print_path_state("torpor dir", &project.torpor_dir);
+            println!("next: run `torpor setup`");
+        }
+        Err(error) => return Err(error),
+    }
+
+    Ok(())
+}
+
+fn print_path_state(label: &str, path: &Path) {
+    let state = if path.exists() { "ok" } else { "missing" };
+    println!("{label}: {state} ({})", path.display());
 }
 
 fn resolve_setup(args: SetupArgs) -> Result<ResolvedSetup> {

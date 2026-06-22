@@ -6,17 +6,49 @@ It started from a real failure mode in long AI-assisted projects: the project ca
 
 The goal is not to replace Git. Git is still the source-control layer. Torpor is a recovery layer for AI coding workflows: checkpoints, failed-future evidence, branch-aware restore, and integrity checks designed around the way agent sessions actually drift.
 
-## V1 Status
+Torpor's trust model is conservative. It writes verified state, hashes what it stores, checks archives and packs before relying on them, and fails closed when integrity evidence does not match.
 
-Implemented V1 pieces include:
+## Why Torpor Exists
 
-- Project activation with `torpor on`, `torpor off`, and `torpor status`.
+Imagine you are building a long-term project with AI coding CLIs such as Codex, Claude Code, OpenCode, or other local agents. At first, everything feels fast. You ask the agent to add a feature, fix a bug, rename files, improve the structure, update tests, and clean up old code. Each task looks reasonable when it happens.
+
+After many sessions, the project starts acting wrong. The bug is not in one obvious file. It may come from a refactor done three days ago, a helper function changed yesterday, a deleted config file, and a "quick fix" that made sense at the time. Now the agent is trying to repair a system that already has several layers of past decisions built into it.
+
+Git helps when you made clean commits at the right moments. But AI work often moves through messy middle states: prompts, tool calls, partial edits, failed fixes, deleted files, and changes that looked fine until later. When the project breaks, asking the agent to "undo the bad parts" can be risky because the agent may not know exactly where the damage started.
+
+Torpor is built for that situation. It keeps local checkpoints and branch history for AI coding sessions, so you can preserve the broken state, go back to a trusted checkpoint, and continue from there without deleting the evidence of what went wrong.
+
+## What Torpor Does
+
+Torpor gives an AI coding project its own local recovery history:
+
+- Save verified checkpoints while you work.
+- Keep `.torpor/` outside normal project restores, so history survives time travel.
+- Preserve the broken state before traveling back.
+- Restore a trusted checkpoint and continue on a new branch.
+- Verify stored manifests, chunks, packs, archives, and branch metadata before trusting them.
+
+Use Torpor when:
+
+- An AI agent is making real edits across more than one sitting.
+- The project is large enough that "just ask the agent to undo it" is risky.
+- You want to preserve a broken future before returning to a trusted checkpoint.
+- You need branch-aware recovery without deleting the evidence of what failed.
+- You want local, inspectable checkpoints with hashes, manifests, verification, and restore checks.
+
+You probably do not need Torpor for a throwaway one-file experiment. For serious AI-assisted projects, it belongs next to Git because it protects a different layer of work.
+
+## Current Status
+
+Implemented pieces include:
+
+- Project activation with `torpor on`, `torpor off`, `torpor status`, and `torpor doctor`.
 - Branch-first `.torpor/` storage with a default `main` timeline.
-- Verified checkpoints with priority `1-5`, defaulting to priority `5`, with content-addressed chunks, compressed packs, one visible maximum-compression `workspace.tar.zst` archive at priority `5`, manifests, hashes, and Merkle roots.
+- Verified checkpoints with priority `1-5`, defaulting to priority `5`, with content-addressed chunks, compressed packs, optional maximum-compression workspace archives, manifests, hashes, and Merkle roots.
 - Branch and checkpoint listing.
 - Integrity verification with `torpor verify`.
 - Recovery reveal output with level `5` as the default evidence view.
-- Codex and Claude wrapper commands through `torpor run codex` and `torpor run claude`.
+- CLI wrapper support through `torpor run codex` and `torpor run claude`.
 - PTY transcript capture for wrapped CLI sessions under `.torpor/timelines/<branch>/sessions/`.
 - User-facing `torpor travel` support with either `--branch <id> --checkpoint <id>` or an interactive branch/checkpoint picker. Travel saves an escape checkpoint, restores the target checkpoint, and creates a continuation branch.
 - Real stdio MCP server mode with tools for status, checkpoint save/list, branch list, verify, reveal, and travel.
@@ -34,18 +66,40 @@ A typical flow is:
 5. Travel back to the trusted checkpoint.
 6. Continue on a new branch while the failed future remains available for inspection.
 
-Every checkpoint is backed by a manifest, content hashes, chunk data, and verification logic. Default priority `5` checkpoints also include compressed pack files and one visible full-project backup archive at `.torpor/timelines/<branch>/backups/<checkpoint>/workspace.tar.zst`. That archive is written as a deterministic tar stream with zstd level `22`, zstd frame checksum enabled, and long-distance matching enabled. `torpor verify` checks the graph metadata, branch lineage, manifests, chunks, packs, workspace archives, and restore-critical path rules before reporting success.
+## Storage And Archives
 
-Because priority `5` Torpor archives use an extreme zstd long-distance window, external inspection tools may need the matching long-window flag:
+Every checkpoint is backed by a manifest, content hashes, chunk data, and verification logic. Default priority `5` checkpoints use compressed pack files as the normal restore path. V2 checkpoints do not duplicate every save into a full-project archive; use `torpor pin-archive` or `torpor export` when you want a portable `workspace.tar.zst`. That archive is written as a deterministic tar stream with zstd level `22`, zstd frame checksum enabled, and long-distance matching enabled. `torpor verify` checks the graph metadata, branch lineage, manifests, chunks, packs, pinned workspace archives, and restore-critical path rules before reporting success.
+
+Because pinned and exported Torpor archives use an extreme zstd long-distance window, external inspection tools may need the matching long-window flag:
 
 ```bash
 zstd --long=31 -d -c .torpor/timelines/<branch>/backups/<checkpoint>/workspace.tar.zst | tar -tf -
 ```
 
+## First Safe Demo
+
+Use this path to see the recovery loop before trusting Torpor with a large project:
+
+```bash
+torpor setup --mode hybrid
+torpor doctor
+torpor save "safe checkpoint"
+# edit or intentionally break a small file
+torpor save "broken future"
+torpor checkpoints
+torpor travel --branch main --checkpoint main-0001
+torpor verify
+```
+
+After travel, Torpor keeps the failed future in `.torpor/` and continues from the restored checkpoint on a continuation branch.
+
+For a copy-paste walkthrough with expected output, see [docs/demo.md](docs/demo.md).
+
 ## Basic Commands
 
 ```bash
 torpor setup
+torpor doctor
 torpor on
 torpor status
 torpor run codex
@@ -54,6 +108,8 @@ torpor save "safe checkpoint"
 # Advanced lighter checkpoint: torpor save --priority 3 "path-level evidence"
 torpor branches
 torpor checkpoints
+torpor pin-archive --branch main --checkpoint main-0001
+torpor export --branch main --checkpoint main-0001 --archive portable-main-0001.tar.zst
 torpor travel
 torpor travel --branch main --checkpoint main-0001
 torpor reveal
@@ -84,7 +140,7 @@ Then use Torpor from inside Codex:
 ```text
 $torpor setup
 $torpor status
-$torpor done finished this task
+$torpor done implemented the requested change
 $torpor checkpoints
 $torpor verify
 ```
@@ -95,9 +151,9 @@ $torpor verify
 - `automatic`: checkpoint after every completed agent task.
 - `hybrid`: recommended default; routine task-finish checkpoints plus manual saves for important moments.
 
-The MCP server is client-neutral. Codex and Claude can both launch the same `torpor mcp` command when their local MCP configuration points at this binary.
+The MCP server is client-neutral. Any compatible local agent client can launch the same `torpor mcp` command when its MCP configuration points at this binary.
 
-Wrapped sessions launched with `torpor run codex` or `torpor run claude` are run through a PTY and recorded as JSON Lines transcripts in the active branch's `sessions/` directory. This does not replace the vendor's private resume system, but it gives Torpor its own local evidence trail for what happened during wrapped sessions.
+Wrapped sessions launched with `torpor run codex` or `torpor run claude` are run through a PTY and recorded as JSON Lines transcripts in the active branch's `sessions/` directory. This does not replace a CLI's built-in resume or session history, but it gives Torpor its own local evidence trail for what happened during wrapped sessions.
 
 ## Claude Code Setup
 
@@ -121,7 +177,7 @@ Use the namespaced skill from inside Claude Code:
 ```text
 /torpor:torpor setup
 /torpor:torpor status
-/torpor:torpor done finished this task
+/torpor:torpor done implemented the requested change
 /torpor:torpor checkpoints
 /torpor:torpor verify
 ```
@@ -138,6 +194,7 @@ claude mcp add torpor -- torpor mcp
 
 - Local first: project history stays on the user's machine unless they choose to push it.
 - Fail closed: corrupted manifests, chunks, packs, graph metadata, or branch lineage should stop recovery instead of being accepted silently.
+- Inspectable recovery: `torpor doctor`, `torpor verify`, and the branch/checkpoint commands should make the recovery state understandable before a user travels.
 - Branch aware: traveling back creates a continuation branch instead of pretending the failed future never happened.
 - Honest scope: early features are marked clearly, and unfinished surfaces are not presented as complete.
 
@@ -150,5 +207,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 ```
 
 ## Trust And Credits
+
+Created by Kylne700. Torpor is designed to support AI coding workflows across local agent CLIs, but this project does not claim official affiliation with OpenAI, Anthropic, or any other vendor.
 
 See [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).

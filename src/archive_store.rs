@@ -19,6 +19,12 @@ pub struct ArchivedFile {
     pub hash: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceArchiveFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
 pub fn write_workspace_archive(
     checkpoint_dir: &Path,
     entries: &[FileEntry],
@@ -31,6 +37,41 @@ pub fn write_workspace_archive(
         let _ = fs::remove_file(&temp_path);
     }
     result
+}
+
+pub fn write_workspace_archive_from_files(
+    archive_path: &Path,
+    archive_manifest_path: &str,
+    files: &[WorkspaceArchiveFile],
+) -> Result<ArchiveRefSummary> {
+    if let Some(parent) = archive_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    if archive_path.exists() {
+        return Err(TorporError::Integrity(format!(
+            "workspace archive already exists: {}",
+            archive_path.display()
+        )));
+    }
+
+    let temp_path = archive_path.with_file_name(format!(
+        "{}.{}.tmp",
+        archive_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(WORKSPACE_ARCHIVE_NAME),
+        Uuid::new_v4()
+    ));
+    let result = write_workspace_archive_files_inner(&temp_path, archive_manifest_path, files);
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    let archive = result?;
+    fs::rename(&temp_path, archive_path)?;
+    read_verified_workspace_archive(archive_path, &archive)?;
+    Ok(archive)
 }
 
 pub fn read_verified_workspace_archive(
@@ -100,6 +141,57 @@ pub fn read_verified_workspace_archive(
     Ok(files)
 }
 
+fn write_workspace_archive_files_inner(
+    temp_path: &Path,
+    archive_manifest_path: &str,
+    files: &[WorkspaceArchiveFile],
+) -> Result<ArchiveRefSummary> {
+    let file = File::create(temp_path)?;
+    let mut encoder = zstd::stream::write::Encoder::new(file, WORKSPACE_ARCHIVE_COMPRESSION_LEVEL)?;
+    encoder.include_checksum(true)?;
+    encoder.long_distance_matching(true)?;
+    encoder.window_log(WORKSPACE_ARCHIVE_WINDOW_LOG)?;
+    let hashing_writer = HashingWriter::new(encoder);
+    let mut builder = tar::Builder::new(hashing_writer);
+
+    for file in files {
+        let normalized_path = normalize_archive_path(Path::new(&file.path))?;
+        if normalized_path != file.path {
+            return Err(TorporError::Integrity(format!(
+                "workspace archive path is not normalized: {}",
+                file.path
+            )));
+        }
+        let mut header = tar::Header::new_gnu();
+        header.set_size(file.bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_mtime(0);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_cksum();
+        let mut source = file.bytes.as_slice();
+        builder.append_data(&mut header, file.path.as_str(), &mut source)?;
+    }
+
+    builder.finish()?;
+    let hashing_writer = builder.into_inner()?;
+    let (encoder, plain_hash, plain_len) = hashing_writer.finish();
+    let file = encoder.finish()?;
+    file.sync_all()?;
+    drop(file);
+
+    let compressed_hash = hash_file(temp_path)?;
+    let archive = ArchiveRefSummary {
+        path: archive_manifest_path.to_string(),
+        compressed_hash,
+        plain_hash,
+        plain_len,
+    };
+    let verified = read_verified_workspace_archive(temp_path, &archive)?;
+    verify_archive_matches_files(files, &verified)?;
+    Ok(archive)
+}
+
 fn write_workspace_archive_inner(
     checkpoint_dir: &Path,
     temp_path: &Path,
@@ -153,6 +245,29 @@ fn write_workspace_archive_inner(
     read_verified_workspace_archive(&archive_path, &archive)?;
 
     Ok(archive)
+}
+
+fn verify_archive_matches_files(
+    files: &[WorkspaceArchiveFile],
+    archived: &[ArchivedFile],
+) -> Result<()> {
+    let mut expected: Vec<_> = files
+        .iter()
+        .map(|file| ArchivedFile {
+            path: file.path.clone(),
+            len: file.bytes.len() as u64,
+            hash: blake3::hash(&file.bytes).to_hex().to_string(),
+        })
+        .collect();
+    expected.sort_by(|a, b| a.path.cmp(&b.path));
+
+    if expected != archived {
+        return Err(TorporError::Integrity(
+            "workspace archive file manifest mismatch".to_string(),
+        ));
+    }
+
+    Ok(())
 }
 
 fn verify_archive_matches_entries(entries: &[FileEntry], archived: &[ArchivedFile]) -> Result<()> {

@@ -13,10 +13,55 @@ fn help_mentions_core_commands() {
         .assert()
         .success()
         .stdout(contains("setup"))
+        .stdout(contains("doctor"))
+        .stdout(contains("Diagnose setup, storage paths, and next steps"))
         .stdout(contains("run"))
         .stdout(contains("travel"))
+        .stdout(contains(
+            "Restore a checkpoint and continue on a new branch",
+        ))
         .stdout(contains("reveal"))
         .stdout(contains("verify"));
+}
+
+#[test]
+fn doctor_before_setup_points_to_setup() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(contains("config: missing"))
+        .stdout(contains("active: false"))
+        .stdout(contains("next: run `torpor setup`"));
+}
+
+#[test]
+fn doctor_after_setup_reports_first_run_state() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["setup", "--mode", "hybrid"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("doctor")
+        .assert()
+        .success()
+        .stdout(contains("config: present"))
+        .stdout(contains("active: true"))
+        .stdout(contains("checkpoint mode: hybrid"))
+        .stdout(contains("storage format: v2"))
+        .stdout(contains("object packs: ok"))
+        .stdout(contains("next: run `torpor save \"safe checkpoint\"`"));
 }
 
 #[test]
@@ -185,9 +230,21 @@ fn mcp_task_finished_saves_default_priority_checkpoint() {
     );
     assert!(
         dir.path()
+            .join(".torpor/objects/packs")
+            .read_dir()
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".pack.zst")),
+        "default task-finished checkpoint should use V2 chunk packs"
+    );
+    assert!(
+        !dir.path()
             .join(".torpor/timelines/main/backups/main-0001/workspace.tar.zst")
-            .is_file(),
-        "default task-finished checkpoint should be a full priority-5 archive"
+            .exists(),
+        "normal V2 task-finished checkpoint should not write a duplicate workspace archive"
     );
 
     let list = mcp.request(
@@ -329,6 +386,88 @@ fn commands_from_subdirectory_discover_project_root() {
         dir.path()
             .join(".torpor/timelines/main/backups/main-0001/manifest.json")
             .is_file()
+    );
+}
+
+#[test]
+fn pin_archive_command_writes_checkpoint_archive() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args([
+            "pin-archive",
+            "--branch",
+            "main",
+            "--checkpoint",
+            "main-0001",
+        ])
+        .assert()
+        .success()
+        .stdout(contains("archive pinned: main/main-0001/workspace.tar.zst"));
+
+    assert!(
+        dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/workspace.tar.zst")
+            .is_file()
+    );
+}
+
+#[test]
+fn export_command_writes_external_archive_without_pinning() {
+    let dir = tempdir().unwrap();
+    let export_path = dir.path().join("portable.tar.zst");
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args([
+            "export",
+            "--branch",
+            "main",
+            "--checkpoint",
+            "main-0001",
+            "--archive",
+            export_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout(contains("archive exported:"));
+
+    assert!(export_path.is_file());
+    assert!(
+        !dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/workspace.tar.zst")
+            .exists()
     );
 }
 

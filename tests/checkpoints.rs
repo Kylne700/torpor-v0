@@ -11,7 +11,8 @@ use torpor::archive_store::{
 };
 use torpor::branches::BranchStore;
 use torpor::checkpoints::{
-    create_checkpoint, create_checkpoint_with_priority, list_checkpoint_ids, verify_project,
+    create_checkpoint, create_checkpoint_with_priority, export_checkpoint_archive,
+    list_checkpoint_ids, pin_checkpoint_archive, verify_project,
 };
 use torpor::chunk_store::{Chunk, chunk_bytes};
 use torpor::fs_scan::scan_workspace;
@@ -405,15 +406,7 @@ fn create_priority_checkpoint_captures_workspace_without_torpor_history() {
         Vec::<&str>::new()
     );
     assert_eq!(created.manifest.storage_format(), StorageFormat::V2);
-    assert_eq!(
-        created
-            .manifest
-            .archives
-            .iter()
-            .map(|archive| archive.path.as_str())
-            .collect::<Vec<_>>(),
-        vec![WORKSPACE_ARCHIVE_NAME]
-    );
+    assert!(created.manifest.archives.is_empty());
     assert_eq!(WORKSPACE_ARCHIVE_COMPRESSION_LEVEL, 22);
     assert!(
         dir.path()
@@ -423,16 +416,7 @@ fn create_priority_checkpoint_captures_workspace_without_torpor_history() {
     let archive_path = dir.path().join(format!(
         ".torpor/timelines/main/backups/main-0001/{WORKSPACE_ARCHIVE_NAME}"
     ));
-    assert!(archive_path.is_file());
-    let archived_files =
-        read_verified_workspace_archive(&archive_path, &created.manifest.archives[0]).unwrap();
-    assert_eq!(
-        archived_files
-            .iter()
-            .map(|file| file.path.as_str())
-            .collect::<Vec<_>>(),
-        vec!["app.py"]
-    );
+    assert!(!archive_path.exists());
     let events = Graph::open(&project).unwrap().read_events().unwrap();
     assert!(events.iter().any(|event| {
         event.branch_id.as_ref() == Some(&BranchId::new("main"))
@@ -444,6 +428,68 @@ fn create_priority_checkpoint_captures_workspace_without_torpor_history() {
                         && message == "safe state"
             )
     }));
+}
+
+#[test]
+fn pin_archive_writes_verified_v2_archive_and_updates_manifest() {
+    let dir = tempdir().unwrap();
+    let project = Project::at(dir.path());
+    project.activate().unwrap();
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+    create_checkpoint(&project, "alpha").unwrap();
+
+    let archive = pin_checkpoint_archive(
+        &project,
+        BranchId::new("main"),
+        CheckpointId::new("main-0001"),
+    )
+    .unwrap();
+
+    assert_eq!(archive.path, WORKSPACE_ARCHIVE_NAME);
+    let manifest = CheckpointManifest::read_verified_manifest(
+        dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/manifest.json"),
+    )
+    .unwrap();
+    assert_eq!(manifest.archives, vec![archive.clone()]);
+    let archive_path = dir.path().join(format!(
+        ".torpor/timelines/main/backups/main-0001/{WORKSPACE_ARCHIVE_NAME}"
+    ));
+    let archived = read_verified_workspace_archive(&archive_path, &archive).unwrap();
+    assert_eq!(archived[0].path, "a.txt");
+    assert_eq!(
+        archived[0].hash,
+        blake3::hash(b"alpha").to_hex().to_string()
+    );
+    assert_eq!(verify_project(&project).unwrap(), 1);
+}
+
+#[test]
+fn export_archive_writes_verified_external_archive_without_pinning_manifest() {
+    let dir = tempdir().unwrap();
+    let project = Project::at(dir.path());
+    project.activate().unwrap();
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+    create_checkpoint(&project, "alpha").unwrap();
+    let export_path = dir.path().join("exported.tar.zst");
+
+    let archive = export_checkpoint_archive(
+        &project,
+        BranchId::new("main"),
+        CheckpointId::new("main-0001"),
+        &export_path,
+    )
+    .unwrap();
+
+    assert!(export_path.is_file());
+    let archived = read_verified_workspace_archive(&export_path, &archive).unwrap();
+    assert_eq!(archived[0].path, "a.txt");
+    let manifest = CheckpointManifest::read_verified_manifest(
+        dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/manifest.json"),
+    )
+    .unwrap();
+    assert!(manifest.archives.is_empty());
 }
 
 #[test]
@@ -492,6 +538,14 @@ fn v2_travel_restores_from_chunk_pack_without_raw_chunks() {
     project.activate().unwrap();
     fs::write(dir.path().join("a.txt"), "alpha").unwrap();
     create_checkpoint(&project, "alpha").unwrap();
+    assert!(
+        !dir.path()
+            .join(format!(
+                ".torpor/timelines/main/backups/main-0001/{WORKSPACE_ARCHIVE_NAME}"
+            ))
+            .exists()
+    );
+    assert_eq!(verify_project(&project).unwrap(), 1);
     fs::write(dir.path().join("a.txt"), "beta").unwrap();
 
     torpor::restore::travel_to_checkpoint(
@@ -509,10 +563,11 @@ fn v2_travel_restores_from_chunk_pack_without_raw_chunks() {
 }
 
 #[test]
-fn create_checkpoint_always_writes_workspace_archive() {
+fn v1_checkpoint_still_writes_workspace_archive() {
     let dir = tempdir().unwrap();
     let project = Project::at(dir.path());
     project.activate().unwrap();
+    set_storage_format_version(&project, 1);
     fs::write(dir.path().join("a.txt"), "alpha").unwrap();
 
     let created = create_checkpoint(&project, "alpha").unwrap();
@@ -629,6 +684,12 @@ fn verify_project_rejects_corrupt_workspace_archive() {
     project.activate().unwrap();
     fs::write(dir.path().join("a.txt"), "alpha").unwrap();
     create_checkpoint(&project, "alpha").unwrap();
+    pin_checkpoint_archive(
+        &project,
+        BranchId::new("main"),
+        CheckpointId::new("main-0001"),
+    )
+    .unwrap();
     fs::write(
         dir.path().join(format!(
             ".torpor/timelines/main/backups/main-0001/{WORKSPACE_ARCHIVE_NAME}"
