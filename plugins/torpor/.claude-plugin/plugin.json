@@ -1,0 +1,20 @@
+{
+  "name": "torpor",
+  "displayName": "Torpor",
+  "version": "0.1.0",
+  "description": "Branch-aware time travel and checkpoint recovery for AI coding sessions.",
+  "author": {
+    "name": "Kylne700"
+  },
+  "homepage": "https://github.com/Kylne700/Torpor",
+  "repository": "https://github.com/Kylne700/Torpor",
+  "license": "UNLICENSED",
+  "keywords": [
+    "claude-code",
+    "mcp",
+    "checkpoint",
+    "timeline",
+    "time-travel",
+    "recovery"
+  ]
+}

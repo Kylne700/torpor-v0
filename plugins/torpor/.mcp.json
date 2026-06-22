@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "torpor": {
+      "type": "stdio",
+      "command": "torpor",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

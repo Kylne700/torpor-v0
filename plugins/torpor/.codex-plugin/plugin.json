@@ -1,0 +1,40 @@
+{
+  "name": "torpor",
+  "version": "0.1.0",
+  "description": "Branch-aware time travel and checkpoint recovery for AI coding sessions.",
+  "author": {
+    "name": "Kylne700"
+  },
+  "homepage": "https://github.com/Kylne700/Torpor",
+  "repository": "https://github.com/Kylne700/Torpor",
+  "license": "UNLICENSED",
+  "keywords": [
+    "codex",
+    "mcp",
+    "checkpoint",
+    "timeline",
+    "time-travel",
+    "recovery"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Torpor",
+    "shortDescription": "Save and recover AI coding timelines from AI coding CLIs.",
+    "longDescription": "Torpor adds branch-aware checkpoints, recovery reveal, verification, and failed-future preservation to AI coding sessions.",
+    "developerName": "Kylne700",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "$torpor setup",
+      "$torpor status",
+      "$torpor done finished this task",
+      "$torpor checkpoints"
+    ],
+    "brandColor": "#2563EB"
+  }
+}

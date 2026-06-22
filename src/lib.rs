@@ -1,0 +1,20 @@
+pub mod archive_store;
+pub mod branches;
+pub mod checkpoints;
+pub mod chunk_store;
+pub mod claude_hooks;
+pub mod cli;
+pub mod codex;
+pub mod error;
+pub mod fs_scan;
+pub mod graph;
+pub mod manifest;
+pub mod mcp;
+pub mod object_index;
+pub mod pack_store;
+pub mod project;
+pub mod restore;
+pub mod reveal;
+pub mod types;
+
+pub use error::{Result, TorporError};
