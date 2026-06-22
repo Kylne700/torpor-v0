@@ -2,9 +2,7 @@
 
 All notable changes to Torpor will be documented here.
 
-Torpor is currently pre-release. Until public release tags are established, this changelog tracks project-facing changes at a high level.
-
-## Unreleased
+## v0.1.0 - 2026-06-22
 
 - Added always-on intelligence storage under `.torpor/intelligence/` with compact observations, rebuildable `index.json`, and human-readable `latest.md`.
 - Added checkpoint, file-change, travel, archive, and reveal observations so Torpor can connect recovery evidence across branches and failed futures without storing full source files or giant diffs.
