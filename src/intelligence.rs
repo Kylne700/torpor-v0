@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use crate::branches::list_branch_names;
 use crate::checkpoints::{
     CreatedCheckpoint, list_checkpoint_ids_for_branch, manifest_file_path_key,
     validate_manifest_file_path,
@@ -133,6 +134,14 @@ pub struct RiskIntelligence {
     pub why: String,
     pub score: u8,
     pub anchor: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct AnchorState {
+    branches: BTreeSet<String>,
+    checkpoints: BTreeSet<String>,
+    branch_checkpoints: BTreeSet<String>,
+    manifests: BTreeMap<String, CheckpointManifest>,
 }
 
 pub fn intelligence_dir(project: &Project) -> PathBuf {
@@ -590,6 +599,11 @@ fn write_index(project: &Project, index: &IntelligenceIndex) -> Result<()> {
 
 pub fn write_latest_report(project: &Project, index: &IntelligenceIndex) -> Result<()> {
     fs::create_dir_all(intelligence_dir(project))?;
+    fs::write(latest_path(project), render_latest_report(index))?;
+    Ok(())
+}
+
+fn render_latest_report(index: &IntelligenceIndex) -> String {
     let mut lines = vec!["# Torpor Intelligence Report".to_string(), String::new()];
     lines.push(format!("Known files: {}", index.files.len()));
     lines.push(format!("Known checkpoints: {}", index.checkpoints.len()));
@@ -609,8 +623,7 @@ pub fn write_latest_report(project: &Project, index: &IntelligenceIndex) -> Resu
             lines.push(format!("- {}: {} ({})", risk.path, risk.why, risk.score));
         }
     }
-    fs::write(latest_path(project), lines.join("\n"))?;
-    Ok(())
+    lines.join("\n")
 }
 
 fn validate_observation(observation: &Observation) -> Result<()> {
@@ -681,7 +694,10 @@ fn validate_observation_kind(kind: &ObservationKind) -> Result<()> {
 }
 
 fn validate_intelligence_path(path: &str) -> Result<String> {
-    let relative = validate_manifest_file_path(path)?;
+    validate_required_compact(path, "file path", MAX_COMPACT_PATH_LEN)?;
+    validate_normal_relative_components(path, "unsafe intelligence file path")?;
+    let relative = validate_manifest_file_path(path)
+        .map_err(|_| TorporError::Integrity(format!("unsafe intelligence file path {path:?}")))?;
     manifest_file_path_key(&relative)
 }
 
@@ -860,6 +876,7 @@ pub fn verify_intelligence(project: &Project) -> Result<()> {
     for observation in &observations {
         validate_observation(observation)?;
     }
+    validate_observation_anchors(project, &observations)?;
 
     let rebuilt = rebuild_index(project)?;
     if index_path(project).is_file() {
@@ -874,14 +891,230 @@ pub fn verify_intelligence(project: &Project) -> Result<()> {
 
     if latest_path(project).is_file() {
         let latest = fs::read_to_string(latest_path(project))?;
-        if !latest.starts_with("# Torpor Intelligence Report") {
+        if latest != render_latest_report(&rebuilt) {
             return Err(TorporError::Integrity(
-                "intelligence latest report has invalid header".to_string(),
+                "intelligence latest report does not match rebuilt observations".to_string(),
             ));
         }
     }
 
     Ok(())
+}
+
+fn validate_observation_anchors(project: &Project, observations: &[Observation]) -> Result<()> {
+    let anchors = read_anchor_state(project)?;
+    for observation in observations {
+        match &observation.kind {
+            ObservationKind::Checkpoint {
+                branch, id, parent, ..
+            } => {
+                require_branch(&anchors, branch, "checkpoint branch")?;
+                require_branch_checkpoint(&anchors, branch, id, "checkpoint")?;
+                if let Some(parent) = parent {
+                    require_branch_checkpoint(&anchors, branch, parent, "checkpoint parent")?;
+                }
+            }
+            ObservationKind::FileCreated { path, at, hash } => {
+                require_checkpoint(&anchors, at, "file-created checkpoint")?;
+                require_file_present(&anchors, at, path, Some(hash), "file-created path")?;
+            }
+            ObservationKind::FileChanged {
+                path,
+                from,
+                to,
+                old,
+                new,
+            } => {
+                require_checkpoint(&anchors, from, "file-changed source checkpoint")?;
+                require_checkpoint(&anchors, to, "file-changed destination checkpoint")?;
+                require_file_present(&anchors, from, path, Some(old), "file-changed source path")?;
+                require_file_present(
+                    &anchors,
+                    to,
+                    path,
+                    Some(new),
+                    "file-changed destination path",
+                )?;
+            }
+            ObservationKind::FileDeleted {
+                path,
+                at,
+                last_seen,
+            } => {
+                require_checkpoint(&anchors, at, "file-deleted checkpoint")?;
+                require_checkpoint(&anchors, last_seen, "file-deleted last-seen checkpoint")?;
+                require_file_present(
+                    &anchors,
+                    last_seen,
+                    path,
+                    None,
+                    "file-deleted last-seen path",
+                )?;
+                require_file_absent(&anchors, at, path, "file-deleted path")?;
+            }
+            ObservationKind::Travel {
+                from,
+                to,
+                escape,
+                branch,
+            } => {
+                require_checkpoint_anchor(&anchors, from, "travel source")?;
+                require_checkpoint_anchor(&anchors, to, "travel destination")?;
+                require_checkpoint_anchor(&anchors, escape, "travel escape")?;
+                require_branch(&anchors, branch, "travel branch")?;
+            }
+            ObservationKind::Risk { anchor, .. } => {
+                if let Some(anchor) = anchor {
+                    require_checkpoint_anchor(&anchors, anchor, "risk anchor")?;
+                }
+            }
+            ObservationKind::ArchivePinned {
+                branch, checkpoint, ..
+            }
+            | ObservationKind::ArchiveExported {
+                branch, checkpoint, ..
+            } => {
+                require_branch_checkpoint(&anchors, branch, checkpoint, "archive checkpoint")?;
+            }
+            ObservationKind::Reveal { active_branch, .. } => {
+                require_branch(&anchors, active_branch, "reveal active branch")?;
+            }
+            ObservationKind::Transcript { branch, .. } => {
+                require_branch(&anchors, branch, "transcript branch")?;
+            }
+            ObservationKind::Verify { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+fn read_anchor_state(project: &Project) -> Result<AnchorState> {
+    let mut anchors = AnchorState::default();
+    for branch_name in list_branch_names(project)? {
+        anchors.branches.insert(branch_name.clone());
+        let branch = BranchId::new(branch_name.clone());
+        for checkpoint_name in list_checkpoint_ids_for_branch(project, &branch)? {
+            let checkpoint = CheckpointId::new(checkpoint_name.clone());
+            anchors.checkpoints.insert(checkpoint_name.clone());
+            anchors
+                .branch_checkpoints
+                .insert(checkpoint_ref(&branch, &checkpoint));
+            anchors.manifests.insert(
+                checkpoint_name,
+                read_checkpoint_manifest(project, &branch, &checkpoint)?,
+            );
+        }
+    }
+    Ok(anchors)
+}
+
+fn require_branch(anchors: &AnchorState, branch: &BranchId, label: &str) -> Result<()> {
+    if anchors.branches.contains(branch.as_str()) {
+        return Ok(());
+    }
+    Err(TorporError::Integrity(format!(
+        "missing intelligence branch anchor for {label}: {}",
+        branch.as_str()
+    )))
+}
+
+fn require_checkpoint(anchors: &AnchorState, checkpoint: &CheckpointId, label: &str) -> Result<()> {
+    if anchors.checkpoints.contains(checkpoint.as_str()) {
+        return Ok(());
+    }
+    Err(TorporError::Integrity(format!(
+        "missing intelligence checkpoint anchor for {label}: {}",
+        checkpoint.as_str()
+    )))
+}
+
+fn require_branch_checkpoint(
+    anchors: &AnchorState,
+    branch: &BranchId,
+    checkpoint: &CheckpointId,
+    label: &str,
+) -> Result<()> {
+    require_branch(anchors, branch, label)?;
+    let anchor = checkpoint_ref(branch, checkpoint);
+    if anchors.branch_checkpoints.contains(&anchor) {
+        return Ok(());
+    }
+    Err(TorporError::Integrity(format!(
+        "missing intelligence checkpoint anchor for {label}: {anchor}"
+    )))
+}
+
+fn require_checkpoint_anchor(anchors: &AnchorState, value: &str, label: &str) -> Result<()> {
+    let parts: Vec<&str> = value.split('/').collect();
+    match parts.as_slice() {
+        [checkpoint] => require_checkpoint(anchors, &CheckpointId::new(*checkpoint), label),
+        [branch, checkpoint] => require_branch_checkpoint(
+            anchors,
+            &BranchId::new(*branch),
+            &CheckpointId::new(*checkpoint),
+            label,
+        ),
+        _ => Err(TorporError::Integrity(format!(
+            "invalid intelligence checkpoint anchor for {label}: {value:?}"
+        ))),
+    }
+}
+
+fn manifest_file<'a>(
+    anchors: &'a AnchorState,
+    checkpoint: &CheckpointId,
+    path: &str,
+) -> Result<Option<&'a CheckpointFile>> {
+    let key = validate_intelligence_path(path)?;
+    let manifest = anchors.manifests.get(checkpoint.as_str()).ok_or_else(|| {
+        TorporError::Integrity(format!(
+            "missing intelligence checkpoint anchor: {}",
+            checkpoint.as_str()
+        ))
+    })?;
+    Ok(manifest.files.iter().find(|file| file.path == key))
+}
+
+fn require_file_present(
+    anchors: &AnchorState,
+    checkpoint: &CheckpointId,
+    path: &str,
+    expected_hash: Option<&str>,
+    label: &str,
+) -> Result<()> {
+    let Some(file) = manifest_file(anchors, checkpoint, path)? else {
+        return Err(TorporError::Integrity(format!(
+            "missing intelligence file state for {label}: {} at {}",
+            validate_intelligence_path(path)?,
+            checkpoint.as_str()
+        )));
+    };
+    if let Some(expected_hash) = expected_hash {
+        if file.hash != expected_hash {
+            return Err(TorporError::Integrity(format!(
+                "intelligence file hash mismatch for {label}: {} at {}",
+                validate_intelligence_path(path)?,
+                checkpoint.as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn require_file_absent(
+    anchors: &AnchorState,
+    checkpoint: &CheckpointId,
+    path: &str,
+    label: &str,
+) -> Result<()> {
+    if manifest_file(anchors, checkpoint, path)?.is_none() {
+        return Ok(());
+    }
+    Err(TorporError::Integrity(format!(
+        "unexpected intelligence file state for {label}: {} at {}",
+        validate_intelligence_path(path)?,
+        checkpoint.as_str()
+    )))
 }
 
 fn require_active_intelligence_store(project: &Project) -> Result<()> {

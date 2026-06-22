@@ -4,7 +4,9 @@ use serde_json::Value;
 use std::fs;
 use tempfile::tempdir;
 use torpor::TorporError;
-use torpor::intelligence::{ObservationKind, append_observation, read_observations};
+use torpor::intelligence::{
+    ObservationKind, append_observation, read_observations, rebuild_index, write_latest_report,
+};
 use torpor::project::Project;
 use torpor::types::{BranchId, CheckpointId};
 
@@ -185,6 +187,113 @@ fn verify_rejects_missing_intelligence_observations_log() {
         .assert()
         .failure()
         .stderr(contains("missing intelligence observations"));
+}
+
+#[test]
+fn verify_rejects_missing_checkpoint_anchor_in_file_observation() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    fs::write(
+        dir.path().join(".torpor/intelligence/observations.jsonl"),
+        r#"{"v":1,"ts":"2026-06-22T00:00:00Z","t":"file_created","path":"story.txt","at":"main-9999","hash":"abc123"}"#,
+    )
+    .unwrap();
+    rewrite_intelligence_derivatives(dir.path());
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains("missing intelligence checkpoint anchor"));
+}
+
+#[test]
+fn verify_rejects_windows_absolute_file_observation_path() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(
+        dir.path().join(".torpor/intelligence/observations.jsonl"),
+        r#"{"v":1,"ts":"2026-06-22T00:00:00Z","t":"file_created","path":"C:/project/story.txt","at":"main-0001","hash":"abc123"}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".torpor/intelligence/index.json"),
+        r#"{"v":1,"files":{"C:/project/story.txt":{"checkpoints":["main-0001"],"changes":1,"risk":0}},"checkpoints":{"main-0001":{"changed_paths":["C:/project/story.txt"],"risk_paths":[]}},"branches":{},"risks":[]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".torpor/intelligence/latest.md"),
+        "# Torpor Intelligence Report\n\nKnown files: 1\nKnown checkpoints: 1\nKnown branches: 0\n\nMost connected files:\n- C:/project/story.txt (changes: 1, risk: 0)",
+    )
+    .unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains("unsafe intelligence file path"));
+}
+
+#[test]
+fn verify_rejects_stale_latest_report() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    fs::write(
+        dir.path().join(".torpor/intelligence/latest.md"),
+        "# Torpor Intelligence Report\n\nKnown files: 999\n",
+    )
+    .unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "intelligence latest report does not match rebuilt observations",
+        ));
 }
 
 #[test]
@@ -582,4 +691,15 @@ fn assert_integrity_error<T>(result: torpor::Result<T>, expected: &str) {
         Ok(_) => panic!("expected integrity error containing {expected:?}, got success"),
         Err(error) => panic!("expected integrity error containing {expected:?}, got {error:?}"),
     }
+}
+
+fn rewrite_intelligence_derivatives(root: &std::path::Path) {
+    let project = Project::at(root);
+    let index = rebuild_index(&project).unwrap();
+    fs::write(
+        root.join(".torpor/intelligence/index.json"),
+        serde_json::to_string_pretty(&index).unwrap(),
+    )
+    .unwrap();
+    write_latest_report(&project, &index).unwrap();
 }
