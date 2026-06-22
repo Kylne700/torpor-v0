@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -12,9 +12,11 @@ use crate::types::{BranchId, CheckpointId};
 use crate::{Result, TorporError};
 
 pub const INTELLIGENCE_VERSION: u8 = 1;
+const MAX_COMPACT_ID_LEN: usize = 128;
+const MAX_COMPACT_PATH_LEN: usize = 256;
+const MAX_COMPACT_TEXT_LEN: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Observation {
     pub v: u8,
     #[serde(with = "time::serde::rfc3339")]
@@ -266,11 +268,37 @@ fn validate_observation(observation: &Observation) -> Result<()> {
 
 fn validate_observation_kind(kind: &ObservationKind) -> Result<()> {
     match kind {
-        ObservationKind::FileCreated { path, .. }
-        | ObservationKind::FileChanged { path, .. }
-        | ObservationKind::FileDeleted { path, .. }
-        | ObservationKind::Risk { path, .. } => {
+        ObservationKind::Checkpoint { msg, event, .. } => {
+            validate_compact_text(msg, "checkpoint message", MAX_COMPACT_TEXT_LEN)?;
+            if let Some(event) = event {
+                validate_compact_text(event, "checkpoint event", MAX_COMPACT_ID_LEN)?;
+            }
+        }
+        ObservationKind::FileCreated { path, hash, .. } => {
             validate_intelligence_path(path)?;
+            validate_required_compact(hash, "file hash", MAX_COMPACT_ID_LEN)?;
+        }
+        ObservationKind::FileChanged { path, old, new, .. } => {
+            validate_intelligence_path(path)?;
+            validate_required_compact(old, "file hash", MAX_COMPACT_ID_LEN)?;
+            validate_required_compact(new, "file hash", MAX_COMPACT_ID_LEN)?;
+        }
+        ObservationKind::FileDeleted { path, .. } => {
+            validate_intelligence_path(path)?;
+        }
+        ObservationKind::Travel {
+            from, to, escape, ..
+        } => {
+            validate_required_compact(from, "travel source", MAX_COMPACT_ID_LEN)?;
+            validate_required_compact(to, "travel destination", MAX_COMPACT_ID_LEN)?;
+            validate_required_compact(escape, "travel checkpoint", MAX_COMPACT_ID_LEN)?;
+        }
+        ObservationKind::Risk {
+            path, why, anchor, ..
+        } => {
+            validate_intelligence_path(path)?;
+            validate_compact_text(why, "risk reason", MAX_COMPACT_TEXT_LEN)?;
+            validate_risk_anchor(anchor)?;
         }
         ObservationKind::ArchivePinned { archive, .. }
         | ObservationKind::ArchiveExported { archive, .. }
@@ -291,7 +319,6 @@ fn validate_observation_kind(kind: &ObservationKind) -> Result<()> {
                 )));
             }
         }
-        ObservationKind::Checkpoint { .. } | ObservationKind::Travel { .. } => {}
     }
     Ok(())
 }
@@ -302,24 +329,56 @@ fn validate_intelligence_path(path: &str) -> Result<String> {
 }
 
 fn validate_safe_relative_path(path: &str) -> Result<()> {
-    if path.is_empty() {
-        return Err(TorporError::Integrity(
-            "intelligence path is empty".to_string(),
-        ));
+    validate_required_compact(path, "path", MAX_COMPACT_PATH_LEN)?;
+    validate_normal_relative_components(path, "unsafe intelligence path")
+}
+
+fn validate_risk_anchor(anchor: &Option<String>) -> Result<()> {
+    let Some(anchor) = anchor else {
+        return Ok(());
+    };
+    validate_required_compact(anchor, "risk anchor", MAX_COMPACT_ID_LEN)?;
+    validate_normal_relative_components(anchor, "invalid intelligence risk anchor")
+}
+
+fn validate_normal_relative_components(value: &str, message: &str) -> Result<()> {
+    if value.contains('\\') || value.starts_with('/') || is_windows_absolute(value) {
+        return Err(TorporError::Integrity(format!("{message} {value:?}")));
     }
-    for component in Path::new(path).components() {
-        let Component::Normal(part) = component else {
-            return Err(TorporError::Integrity(format!(
-                "unsafe intelligence path {path:?}"
-            )));
-        };
-        if part == ".torpor" || part == ".git" {
-            return Err(TorporError::Integrity(format!(
-                "intelligence path targets protected directory {path:?}"
-            )));
+    for part in value.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part == ".torpor" || part == ".git" {
+            return Err(TorporError::Integrity(format!("{message} {value:?}")));
         }
     }
     Ok(())
+}
+
+fn validate_required_compact(value: &str, label: &str, max_len: usize) -> Result<()> {
+    if value.is_empty() {
+        return Err(TorporError::Integrity(format!(
+            "invalid intelligence {label}: empty"
+        )));
+    }
+    validate_compact_text(value, label, max_len)
+}
+
+fn validate_compact_text(value: &str, label: &str, max_len: usize) -> Result<()> {
+    if value.len() > max_len {
+        return Err(TorporError::Integrity(format!(
+            "invalid intelligence {label}: too long"
+        )));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(TorporError::Integrity(format!(
+            "invalid intelligence {label}: contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn is_windows_absolute(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
 }
 
 fn apply_observation(index: &mut IntelligenceIndex, observation: &Observation) -> Result<()> {
@@ -439,6 +498,7 @@ fn normalize_index(index: &mut IntelligenceIndex) {
 }
 
 pub fn verify_intelligence(project: &Project) -> Result<()> {
+    require_active_intelligence_store(project)?;
     let observations = read_observations(project)?;
     for observation in &observations {
         validate_observation(observation)?;
@@ -464,6 +524,24 @@ pub fn verify_intelligence(project: &Project) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn require_active_intelligence_store(project: &Project) -> Result<()> {
+    let dir = intelligence_dir(project);
+    if !dir.is_dir() {
+        return Err(TorporError::Integrity(format!(
+            "missing intelligence store: {}",
+            dir.display()
+        )));
+    }
+    let observations = observations_path(project);
+    if !observations.is_file() {
+        return Err(TorporError::Integrity(format!(
+            "missing intelligence observations: {}",
+            observations.display()
+        )));
+    }
     Ok(())
 }
 

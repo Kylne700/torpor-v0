@@ -3,6 +3,10 @@ use predicates::str::contains;
 use serde_json::Value;
 use std::fs;
 use tempfile::tempdir;
+use torpor::TorporError;
+use torpor::intelligence::{ObservationKind, append_observation, read_observations};
+use torpor::project::Project;
+use torpor::types::{BranchId, CheckpointId};
 
 #[test]
 fn activation_creates_intelligence_store() {
@@ -55,4 +59,229 @@ fn verify_rejects_corrupt_intelligence_jsonl() {
         .assert()
         .failure()
         .stderr(contains("corrupt intelligence observation"));
+}
+
+#[test]
+fn verify_rejects_missing_intelligence_store() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::remove_dir_all(dir.path().join(".torpor/intelligence")).unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains("missing intelligence store"));
+}
+
+#[test]
+fn verify_rejects_missing_intelligence_observations_log() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::remove_file(dir.path().join(".torpor/intelligence/observations.jsonl")).unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains("missing intelligence observations"));
+}
+
+#[test]
+fn append_accepts_checkpoint_risk_anchors() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    let project = Project::at(dir.path());
+    for anchor in ["main-0001", "main/main-0001"] {
+        append_observation(
+            &project,
+            ObservationKind::Risk {
+                path: "src/lib.rs".to_string(),
+                why: "compact reason".to_string(),
+                score: 3,
+                anchor: Some(anchor.to_string()),
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(read_observations(&project).unwrap().len(), 2);
+}
+
+#[test]
+fn append_rejects_invalid_risk_anchor() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    let project = Project::at(dir.path());
+    let invalid_anchors = vec![
+        String::new(),
+        "a".repeat(129),
+        "main\nmain-0001".to_string(),
+        "/main-0001".to_string(),
+        "C:/main-0001".to_string(),
+        "../main-0001".to_string(),
+        ".torpor/main-0001".to_string(),
+        ".git/main-0001".to_string(),
+        "main/./main-0001".to_string(),
+        "main//main-0001".to_string(),
+        "main/main-0001/".to_string(),
+    ];
+
+    for anchor in invalid_anchors {
+        assert_integrity_error(
+            append_observation(
+                &project,
+                ObservationKind::Risk {
+                    path: "src/lib.rs".to_string(),
+                    why: "compact reason".to_string(),
+                    score: 3,
+                    anchor: Some(anchor),
+                },
+            ),
+            "invalid intelligence risk anchor",
+        );
+    }
+}
+
+#[test]
+fn append_rejects_multiline_observation_payload() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    assert_integrity_error(
+        append_observation(
+            &Project::at(dir.path()),
+            ObservationKind::Checkpoint {
+                branch: BranchId::new("main"),
+                id: CheckpointId::new("main-0001"),
+                parent: None,
+                msg: "line one\nline two".to_string(),
+                event: None,
+            },
+        ),
+        "invalid intelligence checkpoint message",
+    );
+}
+
+#[test]
+fn append_rejects_oversized_observation_payload() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    let oversized_hash = "a".repeat(129);
+    assert_integrity_error(
+        append_observation(
+            &Project::at(dir.path()),
+            ObservationKind::FileChanged {
+                path: "src/lib.rs".to_string(),
+                from: CheckpointId::new("main-0001"),
+                to: CheckpointId::new("main-0002"),
+                old: "abc123".to_string(),
+                new: oversized_hash,
+            },
+        ),
+        "invalid intelligence file hash",
+    );
+}
+
+#[test]
+fn append_rejects_other_multiline_and_oversized_payloads() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    let project = Project::at(dir.path());
+    assert_integrity_error(
+        append_observation(
+            &project,
+            ObservationKind::Risk {
+                path: "src/lib.rs".to_string(),
+                why: "line one\nline two".to_string(),
+                score: 3,
+                anchor: Some("main-0001".to_string()),
+            },
+        ),
+        "invalid intelligence risk reason",
+    );
+    assert_integrity_error(
+        append_observation(
+            &project,
+            ObservationKind::Travel {
+                from: "main-0001".to_string(),
+                to: "main-0002".to_string(),
+                escape: "x".repeat(129),
+                branch: BranchId::new("main"),
+            },
+        ),
+        "invalid intelligence travel checkpoint",
+    );
+    assert_integrity_error(
+        append_observation(
+            &project,
+            ObservationKind::Transcript {
+                branch: BranchId::new("main"),
+                path: "a".repeat(257),
+            },
+        ),
+        "invalid intelligence path",
+    );
+}
+
+fn assert_integrity_error<T>(result: torpor::Result<T>, expected: &str) {
+    match result {
+        Err(TorporError::Integrity(message)) => assert!(
+            message.contains(expected),
+            "expected {message:?} to contain {expected:?}"
+        ),
+        Ok(_) => panic!("expected integrity error containing {expected:?}, got success"),
+        Err(error) => panic!("expected integrity error containing {expected:?}, got {error:?}"),
+    }
 }
