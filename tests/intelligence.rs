@@ -497,6 +497,82 @@ fn verify_validates_intelligence_without_appending_observations() {
     assert_eq!(after, before);
 }
 
+#[test]
+fn analyze_prints_connected_dot_summary() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("src.txt"), "one").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "one"])
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("src.txt"), "two").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "two"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("analyze")
+        .assert()
+        .success()
+        .stdout(contains("Torpor Intelligence Analysis"))
+        .stdout(contains("Most connected files"))
+        .stdout(contains("src.txt"));
+}
+
+#[test]
+fn file_history_prints_path_history() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("src.txt"), "one").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "one"])
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("src.txt"), "two").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "two"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["file-history", "src.txt"])
+        .assert()
+        .success()
+        .stdout(contains("File history: src.txt"))
+        .stdout(contains("main-0001"))
+        .stdout(contains("main-0002"));
+}
+
 fn assert_integrity_error<T>(result: torpor::Result<T>, expected: &str) {
     match result {
         Err(TorporError::Integrity(message)) => assert!(

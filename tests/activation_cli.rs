@@ -22,6 +22,8 @@ fn help_mentions_core_commands() {
         ))
         .stdout(contains("zero"))
         .stdout(contains("reveal"))
+        .stdout(contains("analyze"))
+        .stdout(contains("file-history"))
         .stdout(contains("verify"));
 }
 

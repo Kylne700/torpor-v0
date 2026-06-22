@@ -361,6 +361,53 @@ pub fn intelligence_summary(project: &Project, level: u8) -> Result<Vec<String>>
     Ok(lines)
 }
 
+pub fn analyze(project: &Project) -> Result<String> {
+    let index = rebuild_index(project)?;
+    let mut lines = vec![
+        "Torpor Intelligence Analysis".to_string(),
+        format!("Known files: {}", index.files.len()),
+        format!("Known checkpoints: {}", index.checkpoints.len()),
+        format!("Known branches: {}", index.branches.len()),
+        String::new(),
+        "Most connected files:".to_string(),
+    ];
+    for (path, file) in index.files.iter().take(10) {
+        lines.push(format!(
+            "- {}: {} changes, risk {}",
+            path, file.changes, file.risk
+        ));
+    }
+    if !index.risks.is_empty() {
+        lines.push(String::new());
+        lines.push("Risk signals:".to_string());
+        for risk in index.risks.iter().take(10) {
+            lines.push(format!("- {}: {} ({})", risk.path, risk.why, risk.score));
+        }
+    }
+    Ok(lines.join("\n"))
+}
+
+pub fn file_history(project: &Project, path: &str) -> Result<String> {
+    let key = validate_intelligence_path(path)?;
+    let index = rebuild_index(project)?;
+    let Some(file) = index.files.get(&key) else {
+        return Ok(format!(
+            "File history: {key}\n(no intelligence observations)"
+        ));
+    };
+
+    let mut lines = vec![
+        format!("File history: {key}"),
+        format!("changes: {}", file.changes),
+        format!("risk: {}", file.risk),
+        "checkpoints:".to_string(),
+    ];
+    for checkpoint in &file.checkpoints {
+        lines.push(format!("- {checkpoint}"));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub fn read_observations(project: &Project) -> Result<Vec<Observation>> {
     let path = observations_path(project);
     if !path.exists() {

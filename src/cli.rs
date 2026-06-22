@@ -56,6 +56,10 @@ pub enum Command {
     Checkpoints,
     #[command(about = "Show compact recovery evidence for the current branch")]
     Reveal(RevealArgs),
+    #[command(about = "Analyze connected Torpor recovery evidence")]
+    Analyze,
+    #[command(about = "Show intelligence history for one project file")]
+    FileHistory(FileHistoryArgs),
     #[command(about = "Inspect Torpor storage usage")]
     Storage(StorageArgs),
     #[command(about = "Verify stored checkpoints, graph metadata, and restore safety")]
@@ -140,6 +144,12 @@ pub struct TravelArgs {
 pub struct RevealArgs {
     #[arg(long, default_value_t = 5, help = "Evidence level from 1 to 5")]
     pub level: u8,
+}
+
+#[derive(Debug, Args)]
+pub struct FileHistoryArgs {
+    #[arg(help = "Project-relative file path")]
+    pub path: String,
 }
 
 #[derive(Debug, Args)]
@@ -292,6 +302,15 @@ pub fn dispatch(cli: Cli) -> Result<()> {
         }
         Command::Reveal(args) => {
             println!("{}", build_reveal_at_level(&project, args.level)?);
+        }
+        Command::Analyze => {
+            println!("{}", crate::intelligence::analyze(&project)?);
+        }
+        Command::FileHistory(args) => {
+            println!(
+                "{}",
+                crate::intelligence::file_history(&project, &args.path)?
+            );
         }
         Command::Storage(args) => match args.command {
             StorageCommand::Report => {
