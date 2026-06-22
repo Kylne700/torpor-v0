@@ -155,6 +155,21 @@ impl TorporMcpServer {
             .map_err(to_tool_error)
     }
 
+    #[tool(description = "Analyze connected Torpor recovery evidence.")]
+    fn torpor_analyze(&self) -> std::result::Result<String, String> {
+        let project = project()?;
+        crate::intelligence::analyze(&project).map_err(to_tool_error)
+    }
+
+    #[tool(description = "Show intelligence history for one project file.")]
+    fn torpor_file_history(
+        &self,
+        Parameters(args): Parameters<FileHistoryArgs>,
+    ) -> std::result::Result<String, String> {
+        let project = project()?;
+        crate::intelligence::file_history(&project, &args.path).map_err(to_tool_error)
+    }
+
     #[tool(
         description = "Travel to a checkpoint. Requires confirm=true because it restores workspace files."
     )]
@@ -202,6 +217,11 @@ struct TaskFinishedArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RevealArgs {
     level: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct FileHistoryArgs {
+    path: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

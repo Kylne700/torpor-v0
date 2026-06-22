@@ -89,6 +89,8 @@ fn mcp_server_lists_torpor_tools() {
     assert!(tool_names.contains(&"torpor_verify"));
     assert!(tool_names.contains(&"torpor_reveal"));
     assert!(tool_names.contains(&"torpor_travel"));
+    assert!(tool_names.contains(&"torpor_analyze"));
+    assert!(tool_names.contains(&"torpor_file_history"));
 }
 
 #[test]

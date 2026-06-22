@@ -76,6 +76,11 @@ Dumping an entire failed future into an AI context wastes tokens and can confuse
 
 Reveal levels expose only the evidence needed for the current recovery task.
 
+## What is Torpor intelligence?
+
+It is an always-on compact evidence layer under `.torpor/intelligence/`.
+It records small observations and rebuildable indexes so humans and agents can understand how checkpoints, files, branches, and failed futures connect.
+
 ## Why Is This Useful For Vibe Coding?
 
 AI coding sessions move quickly and can touch many files.

@@ -18,6 +18,8 @@ The MCP server is designed around recovery operations:
 - list branches
 - list checkpoints
 - reveal evidence
+- analyze connected recovery evidence
+- show file history for a project-relative path
 - verify history
 - travel
 

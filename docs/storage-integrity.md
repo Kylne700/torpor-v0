@@ -18,6 +18,7 @@ Current V2 storage uses:
 - Merkle roots
 - branch lineage metadata
 - optional portable workspace archives
+- always-on intelligence observations under `.torpor/intelligence/`
 
 Normal priority `5` checkpoints use verified compressed chunk packs as the recovery store.
 

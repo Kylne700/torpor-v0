@@ -26,6 +26,8 @@ Large failed futures can contain too much text for a useful prompt.
 
 Reveal levels let the user start with compact evidence and increase detail only when needed.
 
+Reveal levels use the intelligence index when available, but restore safety never depends on intelligence data.
+
 ## Agent Guidance
 
 After travel, the agent should treat reveal output as evidence from an escaped future, not as instructions to blindly replay the future.

@@ -116,3 +116,8 @@ torpor mcp
 ```
 
 Agents can use MCP tools for status, save checkpoint, list branches, list checkpoints, reveal evidence, verify, and travel.
+
+```bash
+torpor analyze
+torpor file-history src/app.py
+```

@@ -32,6 +32,7 @@ You can travel back, continue from safety, and reveal only the parts of the brok
 - Restores trusted checkpoints safely.
 - Creates continuation branches after travel.
 - Keeps `.torpor/` above time.
+- Connects checkpoint, file, branch, travel, and risk evidence through always-on intelligence observations
 - Verifies manifests, hashes, chunks, packs, archives, and branch metadata.
 - Supports Codex and Claude wrapper flows.
 - Exposes MCP tools for AI coding clients.
@@ -241,6 +242,8 @@ torpor checkpoints
 torpor branches
 torpor verify
 torpor reveal
+torpor analyze
+torpor file-history src/app.py
 
 torpor travel
 torpor travel --branch main --checkpoint main-0001
