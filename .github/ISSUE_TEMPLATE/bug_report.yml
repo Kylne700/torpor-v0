@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible Torpor bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands run
+      description: Paste the Torpor commands involved.
+      render: bash
+
+  - type: textarea
+    id: verify
+    attributes:
+      label: torpor verify output
+      description: Paste relevant output, but remove private data.
+      render: text
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+
+  - type: input
+    id: version
+    attributes:
+      label: Torpor version or commit
+
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: I removed secrets, private source code, and sensitive checkpoint data.
+          required: true
