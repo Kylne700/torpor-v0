@@ -1089,14 +1089,14 @@ fn require_file_present(
             checkpoint.as_str()
         )));
     };
-    if let Some(expected_hash) = expected_hash {
-        if file.hash != expected_hash {
-            return Err(TorporError::Integrity(format!(
-                "intelligence file hash mismatch for {label}: {} at {}",
-                validate_intelligence_path(path)?,
-                checkpoint.as_str()
-            )));
-        }
+    if let Some(expected_hash) = expected_hash
+        && file.hash != expected_hash
+    {
+        return Err(TorporError::Integrity(format!(
+            "intelligence file hash mismatch for {label}: {} at {}",
+            validate_intelligence_path(path)?,
+            checkpoint.as_str()
+        )));
     }
     Ok(())
 }
