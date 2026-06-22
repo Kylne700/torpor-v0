@@ -282,6 +282,7 @@ pub fn verify_project(project: &Project) -> Result<usize> {
     verify_graph_metadata_file(&graph_dir.join("events.jsonl"))?;
     verify_graph_metadata_file(&graph_dir.join("timelines.jsonl"))?;
     Graph::open(project)?.read_events()?;
+    crate::intelligence::verify_intelligence(project)?;
 
     let timelines_dir = project.torpor_dir.join("timelines");
     if !timelines_dir.exists() {

@@ -183,6 +183,7 @@ impl Project {
             .create(true)
             .append(true)
             .open(self.torpor_dir.join("graph/timelines.jsonl"))?;
+        crate::intelligence::initialize(self)?;
         Graph::open(self)?.append(EventKind::ProjectActivated)?;
         Ok(())
     }

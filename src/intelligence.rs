@@ -1,0 +1,474 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+use crate::checkpoints::{manifest_file_path_key, validate_manifest_file_path};
+use crate::project::Project;
+use crate::types::{BranchId, CheckpointId};
+use crate::{Result, TorporError};
+
+pub const INTELLIGENCE_VERSION: u8 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observation {
+    pub v: u8,
+    #[serde(with = "time::serde::rfc3339")]
+    pub ts: OffsetDateTime,
+    #[serde(flatten)]
+    pub kind: ObservationKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ObservationKind {
+    Checkpoint {
+        branch: BranchId,
+        id: CheckpointId,
+        parent: Option<CheckpointId>,
+        msg: String,
+        event: Option<String>,
+    },
+    FileCreated {
+        path: String,
+        at: CheckpointId,
+        hash: String,
+    },
+    FileChanged {
+        path: String,
+        from: CheckpointId,
+        to: CheckpointId,
+        old: String,
+        new: String,
+    },
+    FileDeleted {
+        path: String,
+        at: CheckpointId,
+        last_seen: CheckpointId,
+    },
+    Travel {
+        from: String,
+        to: String,
+        escape: String,
+        branch: BranchId,
+    },
+    Risk {
+        path: String,
+        why: String,
+        score: u8,
+        anchor: Option<String>,
+    },
+    ArchivePinned {
+        branch: BranchId,
+        checkpoint: CheckpointId,
+        archive: String,
+    },
+    ArchiveExported {
+        branch: BranchId,
+        checkpoint: CheckpointId,
+        archive: String,
+    },
+    Verify {
+        result: String,
+        checkpoints: usize,
+    },
+    Reveal {
+        level: u8,
+        active_branch: BranchId,
+    },
+    Transcript {
+        branch: BranchId,
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntelligenceIndex {
+    pub v: u8,
+    pub files: BTreeMap<String, FileIntelligence>,
+    pub checkpoints: BTreeMap<String, CheckpointIntelligence>,
+    pub branches: BTreeMap<String, BranchIntelligence>,
+    pub risks: Vec<RiskIntelligence>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileIntelligence {
+    pub checkpoints: Vec<String>,
+    pub changes: usize,
+    pub risk: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointIntelligence {
+    pub changed_paths: Vec<String>,
+    pub risk_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchIntelligence {
+    pub continued_from: Option<String>,
+    pub escaped_from: Option<String>,
+    pub escape_checkpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskIntelligence {
+    pub path: String,
+    pub why: String,
+    pub score: u8,
+    pub anchor: Option<String>,
+}
+
+pub fn intelligence_dir(project: &Project) -> PathBuf {
+    project.torpor_dir.join("intelligence")
+}
+
+fn observations_path(project: &Project) -> PathBuf {
+    intelligence_dir(project).join("observations.jsonl")
+}
+
+fn index_path(project: &Project) -> PathBuf {
+    intelligence_dir(project).join("index.json")
+}
+
+fn latest_path(project: &Project) -> PathBuf {
+    intelligence_dir(project).join("latest.md")
+}
+
+fn empty_index() -> IntelligenceIndex {
+    IntelligenceIndex {
+        v: INTELLIGENCE_VERSION,
+        files: BTreeMap::new(),
+        checkpoints: BTreeMap::new(),
+        branches: BTreeMap::new(),
+        risks: Vec::new(),
+    }
+}
+
+pub fn initialize(project: &Project) -> Result<()> {
+    fs::create_dir_all(intelligence_dir(project))?;
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(observations_path(project))?;
+    let index = rebuild_index(project)?;
+    write_index(project, &index)?;
+    write_latest_report(project, &index)?;
+    Ok(())
+}
+
+pub fn append_observation(project: &Project, kind: ObservationKind) -> Result<Observation> {
+    fs::create_dir_all(intelligence_dir(project))?;
+    validate_observation_kind(&kind)?;
+    let observation = Observation {
+        v: INTELLIGENCE_VERSION,
+        ts: OffsetDateTime::now_utc(),
+        kind,
+    };
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(observations_path(project))?;
+    writeln!(file, "{}", serde_json::to_string(&observation)?)?;
+    Ok(observation)
+}
+
+pub fn read_observations(project: &Project) -> Result<Vec<Observation>> {
+    let path = observations_path(project);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let file = fs::File::open(path)?;
+    let reader = BufReader::new(file);
+    let mut observations = Vec::new();
+    for (line_number, line) in reader.lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let observation: Observation = serde_json::from_str(&line).map_err(|error| {
+            TorporError::Integrity(format!(
+                "corrupt intelligence observation at line {}: {error}",
+                line_number + 1
+            ))
+        })?;
+        validate_observation(&observation)?;
+        observations.push(observation);
+    }
+    Ok(observations)
+}
+
+pub fn rebuild_index(project: &Project) -> Result<IntelligenceIndex> {
+    let mut index = empty_index();
+    for observation in read_observations(project)? {
+        apply_observation(&mut index, &observation)?;
+    }
+    normalize_index(&mut index);
+    Ok(index)
+}
+
+pub fn refresh(project: &Project) -> Result<IntelligenceIndex> {
+    let index = rebuild_index(project)?;
+    write_index(project, &index)?;
+    write_latest_report(project, &index)?;
+    Ok(index)
+}
+
+fn write_index(project: &Project, index: &IntelligenceIndex) -> Result<()> {
+    fs::create_dir_all(intelligence_dir(project))?;
+    fs::write(index_path(project), serde_json::to_string_pretty(index)?)?;
+    Ok(())
+}
+
+pub fn write_latest_report(project: &Project, index: &IntelligenceIndex) -> Result<()> {
+    fs::create_dir_all(intelligence_dir(project))?;
+    let mut lines = vec!["# Torpor Intelligence Report".to_string(), String::new()];
+    lines.push(format!("Known files: {}", index.files.len()));
+    lines.push(format!("Known checkpoints: {}", index.checkpoints.len()));
+    lines.push(format!("Known branches: {}", index.branches.len()));
+    lines.push(String::new());
+    lines.push("Most connected files:".to_string());
+    for (path, file) in index.files.iter().take(10) {
+        lines.push(format!(
+            "- {} (changes: {}, risk: {})",
+            path, file.changes, file.risk
+        ));
+    }
+    if !index.risks.is_empty() {
+        lines.push(String::new());
+        lines.push("Risk signals:".to_string());
+        for risk in index.risks.iter().take(10) {
+            lines.push(format!("- {}: {} ({})", risk.path, risk.why, risk.score));
+        }
+    }
+    fs::write(latest_path(project), lines.join("\n"))?;
+    Ok(())
+}
+
+fn validate_observation(observation: &Observation) -> Result<()> {
+    if observation.v != INTELLIGENCE_VERSION {
+        return Err(TorporError::Integrity(format!(
+            "unsupported intelligence observation version {}",
+            observation.v
+        )));
+    }
+    validate_observation_kind(&observation.kind)
+}
+
+fn validate_observation_kind(kind: &ObservationKind) -> Result<()> {
+    match kind {
+        ObservationKind::FileCreated { path, .. }
+        | ObservationKind::FileChanged { path, .. }
+        | ObservationKind::FileDeleted { path, .. }
+        | ObservationKind::Risk { path, .. } => {
+            validate_intelligence_path(path)?;
+        }
+        ObservationKind::ArchivePinned { archive, .. }
+        | ObservationKind::ArchiveExported { archive, .. }
+        | ObservationKind::Transcript { path: archive, .. } => {
+            validate_safe_relative_path(archive)?;
+        }
+        ObservationKind::Verify { result, .. } => {
+            if result != "passed" && result != "failed" {
+                return Err(TorporError::Integrity(format!(
+                    "invalid intelligence verify result {result:?}"
+                )));
+            }
+        }
+        ObservationKind::Reveal { level, .. } => {
+            if !(1..=5).contains(level) {
+                return Err(TorporError::Integrity(format!(
+                    "invalid intelligence reveal level {level}"
+                )));
+            }
+        }
+        ObservationKind::Checkpoint { .. } | ObservationKind::Travel { .. } => {}
+    }
+    Ok(())
+}
+
+fn validate_intelligence_path(path: &str) -> Result<String> {
+    let relative = validate_manifest_file_path(path)?;
+    manifest_file_path_key(&relative)
+}
+
+fn validate_safe_relative_path(path: &str) -> Result<()> {
+    if path.is_empty() {
+        return Err(TorporError::Integrity(
+            "intelligence path is empty".to_string(),
+        ));
+    }
+    for component in Path::new(path).components() {
+        let Component::Normal(part) = component else {
+            return Err(TorporError::Integrity(format!(
+                "unsafe intelligence path {path:?}"
+            )));
+        };
+        if part == ".torpor" || part == ".git" {
+            return Err(TorporError::Integrity(format!(
+                "intelligence path targets protected directory {path:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn apply_observation(index: &mut IntelligenceIndex, observation: &Observation) -> Result<()> {
+    match &observation.kind {
+        ObservationKind::Checkpoint {
+            branch,
+            id,
+            parent: _,
+            msg: _,
+            event: _,
+        } => {
+            index
+                .branches
+                .entry(branch.as_str().to_string())
+                .or_default();
+            index
+                .checkpoints
+                .entry(id.as_str().to_string())
+                .or_default();
+        }
+        ObservationKind::FileCreated { path, at, hash: _ } => {
+            add_file_change(index, path, at.as_str(), None)?;
+        }
+        ObservationKind::FileChanged {
+            path,
+            from: _,
+            to,
+            old: _,
+            new: _,
+        } => {
+            add_file_change(index, path, to.as_str(), None)?;
+        }
+        ObservationKind::FileDeleted {
+            path,
+            at,
+            last_seen: _,
+        } => {
+            add_file_change(index, path, at.as_str(), Some("deleted"))?;
+        }
+        ObservationKind::Travel {
+            from,
+            to,
+            escape,
+            branch,
+        } => {
+            index.branches.insert(
+                branch.as_str().to_string(),
+                BranchIntelligence {
+                    continued_from: Some(to.clone()),
+                    escaped_from: Some(from.clone()),
+                    escape_checkpoint: Some(escape.clone()),
+                },
+            );
+        }
+        ObservationKind::Risk {
+            path,
+            why,
+            score,
+            anchor,
+        } => {
+            let key = validate_intelligence_path(path)?;
+            let file = index.files.entry(key.clone()).or_default();
+            file.risk = file.risk.saturating_add(*score);
+            index.risks.push(RiskIntelligence {
+                path: key,
+                why: why.clone(),
+                score: *score,
+                anchor: anchor.clone(),
+            });
+        }
+        ObservationKind::ArchivePinned { .. }
+        | ObservationKind::ArchiveExported { .. }
+        | ObservationKind::Verify { .. }
+        | ObservationKind::Reveal { .. }
+        | ObservationKind::Transcript { .. } => {}
+    }
+    Ok(())
+}
+
+fn add_file_change(
+    index: &mut IntelligenceIndex,
+    path: &str,
+    checkpoint: &str,
+    marker: Option<&str>,
+) -> Result<()> {
+    let key = validate_intelligence_path(path)?;
+    let file = index.files.entry(key.clone()).or_default();
+    file.changes += 1;
+    file.checkpoints.push(checkpoint.to_string());
+    let checkpoint_entry = index.checkpoints.entry(checkpoint.to_string()).or_default();
+    checkpoint_entry.changed_paths.push(key.clone());
+    if marker == Some("deleted") {
+        checkpoint_entry.risk_paths.push(key);
+    }
+    Ok(())
+}
+
+fn normalize_index(index: &mut IntelligenceIndex) {
+    for file in index.files.values_mut() {
+        let mut checkpoints: BTreeSet<String> = file.checkpoints.iter().cloned().collect();
+        file.checkpoints = checkpoints.iter().cloned().collect();
+        checkpoints.clear();
+    }
+    for checkpoint in index.checkpoints.values_mut() {
+        checkpoint.changed_paths.sort();
+        checkpoint.changed_paths.dedup();
+        checkpoint.risk_paths.sort();
+        checkpoint.risk_paths.dedup();
+    }
+    index.risks.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.path.cmp(&right.path))
+            .then_with(|| left.why.cmp(&right.why))
+    });
+}
+
+pub fn verify_intelligence(project: &Project) -> Result<()> {
+    let observations = read_observations(project)?;
+    for observation in &observations {
+        validate_observation(observation)?;
+    }
+
+    let rebuilt = rebuild_index(project)?;
+    if index_path(project).is_file() {
+        let existing: IntelligenceIndex =
+            serde_json::from_str(&fs::read_to_string(index_path(project))?)?;
+        if existing != rebuilt {
+            return Err(TorporError::Integrity(
+                "intelligence index does not match rebuilt observations".to_string(),
+            ));
+        }
+    }
+
+    if latest_path(project).is_file() {
+        let latest = fs::read_to_string(latest_path(project))?;
+        if !latest.starts_with("# Torpor Intelligence Report") {
+            return Err(TorporError::Integrity(
+                "intelligence latest report has invalid header".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn format_timestamp(timestamp: OffsetDateTime) -> Result<String> {
+    timestamp.format(&Rfc3339).map_err(|error| {
+        TorporError::Integrity(format!("intelligence timestamp format failed: {error}"))
+    })
+}

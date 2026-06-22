@@ -8,6 +8,7 @@ pub mod codex;
 pub mod error;
 pub mod fs_scan;
 pub mod graph;
+pub mod intelligence;
 pub mod manifest;
 pub mod mcp;
 pub mod object_index;
