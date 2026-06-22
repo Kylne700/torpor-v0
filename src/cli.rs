@@ -160,7 +160,10 @@ pub struct StorageArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StorageCommand {
-    #[command(about = "Report storage usage for Torpor objects and timelines")]
+    #[command(
+        alias = "stats",
+        about = "Report storage usage for Torpor objects and timelines"
+    )]
     Report,
 }
 

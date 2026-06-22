@@ -14,4 +14,5 @@ All notable changes to Torpor will be documented here.
 - Added public documentation for quickstart, examples, Codex, Claude Code, MCP, storage integrity, travel, reveal, FAQ, and threat model.
 - Added repository contribution, security, acknowledgement, roadmap, architecture, vision, and code of conduct documents.
 - Added GitHub issue templates, pull request template, Dependabot configuration, CODEOWNERS, and CI workflow polish.
+- Added `torpor storage stats` as a user-friendly alias for the storage report command.
 - Clarified the current V2 storage model: verified compressed chunk packs are the normal recovery store, while portable archives are explicit through `pin-archive` and `export`.

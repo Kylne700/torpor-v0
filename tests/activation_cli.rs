@@ -660,6 +660,16 @@ fn storage_report_shows_profile_and_payload_skeleton() {
         .stdout(contains("storage profile: maxsafe"))
         .stdout(contains("storage format version: 2"))
         .stdout(contains("payload accounting: phase 1 skeleton"));
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["storage", "stats"])
+        .assert()
+        .success()
+        .stdout(contains("storage profile: maxsafe"))
+        .stdout(contains("storage format version: 2"))
+        .stdout(contains("payload accounting: phase 1 skeleton"));
 }
 
 #[test]

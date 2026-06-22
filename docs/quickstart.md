@@ -82,7 +82,7 @@ Use a lower level for compact context and a higher level for more detailed evide
 ## Inspect Storage
 
 ```bash
-torpor storage
+torpor storage stats
 torpor verify
 ```
 
