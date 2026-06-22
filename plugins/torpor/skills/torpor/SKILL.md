@@ -16,6 +16,8 @@ Use `$torpor` in Codex and `/torpor:torpor` in Claude Code. Treat the commands b
 - `$torpor status`: Call `torpor_status`.
 - `$torpor on`: Run `torpor on`.
 - `$torpor off`: Run `torpor off`.
+- `$torpor zero create`: Run `torpor zero create` to create the first trusted zero baseline.
+- `$torpor zero status`: Run `torpor zero status`.
 - `$torpor save [message]`: Call `torpor_save_checkpoint` without priority unless the user explicitly asks for a lower priority. Torpor defaults to priority `5`.
 - `$torpor done [message]`: Call `torpor_task_finished`; let Torpor use its default priority unless the user explicitly asks for another priority.
 - `$torpor checkpoints`: Call `torpor_list_checkpoints`.

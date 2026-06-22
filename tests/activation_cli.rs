@@ -20,6 +20,7 @@ fn help_mentions_core_commands() {
         .stdout(contains(
             "Restore a checkpoint and continue on a new branch",
         ))
+        .stdout(contains("zero"))
         .stdout(contains("reveal"))
         .stdout(contains("verify"));
 }
@@ -469,6 +470,108 @@ fn export_command_writes_external_archive_without_pinning() {
             .join(".torpor/timelines/main/backups/main-0001/workspace.tar.zst")
             .exists()
     );
+}
+
+#[test]
+fn zero_create_writes_checkpoint_backed_metadata_without_default_archive() {
+    let dir = tempdir().unwrap();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["zero", "create"])
+        .assert()
+        .success()
+        .stdout(contains("zero baseline created: zero-0001"))
+        .stdout(contains("source checkpoint: main/main-0001"));
+
+    let zero_manifest: Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join(".torpor/zero/manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(zero_manifest["zero_id"], "zero-0001");
+    assert_eq!(zero_manifest["source_branch"], "main");
+    assert_eq!(zero_manifest["source_checkpoint"], "main-0001");
+    assert_eq!(zero_manifest["file_count"], 1);
+    assert_eq!(zero_manifest["logical_size"], 4);
+    assert!(zero_manifest["merkle_root"].as_str().unwrap().len() == 64);
+    assert!(
+        zero_manifest["checkpoint_manifest_hash"]
+            .as_str()
+            .unwrap()
+            .len()
+            == 64
+    );
+    assert!(zero_manifest["zero_manifest_hash"].as_str().unwrap().len() == 64);
+
+    assert!(dir.path().join(".torpor/zero/merkle.json").is_file());
+    assert!(dir.path().join(".torpor/zero/summary.md").is_file());
+    assert!(
+        dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/manifest.json")
+            .is_file()
+    );
+    assert!(
+        !dir.path()
+            .join(".torpor/timelines/main/backups/main-0001/workspace.tar.zst")
+            .exists(),
+        "zero should use V2 checkpoint storage without pinning a portable archive by default"
+    );
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["zero", "status"])
+        .assert()
+        .success()
+        .stdout(contains("zero id: zero-0001"))
+        .stdout(contains("source checkpoint: main/main-0001"))
+        .stdout(contains("status: verified"));
+}
+
+#[test]
+fn verify_rejects_corrupt_zero_metadata() {
+    let dir = tempdir().unwrap();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["zero", "create"])
+        .assert()
+        .success();
+
+    let zero_path = dir.path().join(".torpor/zero/manifest.json");
+    let mut zero_manifest: Value =
+        serde_json::from_str(&fs::read_to_string(&zero_path).unwrap()).unwrap();
+    zero_manifest["source_checkpoint"] = json!("main-9999");
+    fs::write(
+        &zero_path,
+        serde_json::to_string_pretty(&zero_manifest).unwrap(),
+    )
+    .unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .failure()
+        .stderr(contains("zero manifest hash mismatch"));
 }
 
 #[test]

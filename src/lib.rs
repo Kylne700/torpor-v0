@@ -16,5 +16,6 @@ pub mod project;
 pub mod restore;
 pub mod reveal;
 pub mod types;
+pub mod zero;
 
 pub use error::{Result, TorporError};

@@ -15,6 +15,7 @@ use crate::project::{CheckpointMode, Project, effective_auto_checkpoint_priority
 use crate::restore::travel_to_checkpoint;
 use crate::reveal::build_reveal_at_level;
 use crate::types::{BranchId, CheckpointId, Priority};
+use crate::zero::{create_zero_baseline, zero_status};
 use crate::{Result, TorporError};
 
 #[derive(Debug, Parser)]
@@ -39,6 +40,8 @@ pub enum Command {
     Doctor,
     #[command(about = "Run a supported agent CLI through Torpor transcript capture")]
     Run(RunArgs),
+    #[command(about = "Create or inspect the trusted zero baseline")]
+    Zero(ZeroArgs),
     #[command(about = "Save a verified checkpoint")]
     Save(SaveArgs),
     #[command(about = "Write a portable archive for a checkpoint without pinning it")]
@@ -91,6 +94,20 @@ pub struct SaveArgs {
     pub priority: u8,
     #[arg(help = "Short checkpoint message")]
     pub message: String,
+}
+
+#[derive(Debug, Args)]
+pub struct ZeroArgs {
+    #[command(subcommand)]
+    pub command: ZeroCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ZeroCommand {
+    #[command(about = "Create the first trusted zero baseline")]
+    Create,
+    #[command(about = "Show zero baseline status")]
+    Status,
 }
 
 #[derive(Debug, Args)]
@@ -202,6 +219,38 @@ pub fn dispatch(cli: Cli) -> Result<()> {
             )?;
             println!("checkpoint saved: {}", checkpoint.id.as_str());
         }
+        Command::Zero(args) => match args.command {
+            ZeroCommand::Create => {
+                let zero = create_zero_baseline(&project)?;
+                println!("zero baseline created: {}", zero.manifest.zero_id);
+                println!(
+                    "source checkpoint: {}/{}",
+                    zero.manifest.source_branch.as_str(),
+                    zero.manifest.source_checkpoint.as_str()
+                );
+                println!("files: {}", zero.manifest.file_count);
+                println!("logical size: {} bytes", zero.manifest.logical_size);
+                println!("merkle root: {}", zero.manifest.merkle_root);
+            }
+            ZeroCommand::Status => match zero_status(&project)? {
+                Some(zero) => {
+                    println!("zero id: {}", zero.zero_id);
+                    println!(
+                        "source checkpoint: {}/{}",
+                        zero.source_branch.as_str(),
+                        zero.source_checkpoint.as_str()
+                    );
+                    println!("files: {}", zero.file_count);
+                    println!("logical size: {} bytes", zero.logical_size);
+                    println!("merkle root: {}", zero.merkle_root);
+                    println!("status: verified");
+                }
+                None => {
+                    println!("zero baseline: missing");
+                    println!("next: run `torpor zero create`");
+                }
+            },
+        },
         Command::Export(args) => {
             export_checkpoint_archive(
                 &project,

@@ -277,6 +277,7 @@ pub fn workspace_matches_latest_checkpoint(project: &Project) -> Result<bool> {
 
 pub fn verify_project(project: &Project) -> Result<usize> {
     project.ensure_active()?;
+    crate::zero::verify_zero_baseline(project)?;
     let graph_dir = project.torpor_dir.join("graph");
     verify_graph_metadata_file(&graph_dir.join("events.jsonl"))?;
     verify_graph_metadata_file(&graph_dir.join("timelines.jsonl"))?;
