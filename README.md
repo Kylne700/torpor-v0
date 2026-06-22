@@ -193,7 +193,7 @@ torpor zero create
 torpor zero status
 ```
 
-Zero is backed by a normal verified checkpoint. `.torpor/zero/` stores metadata, a Merkle summary, and a human-readable summary, while the exact bytes still live in Torpor's object store and checkpoint manifests.
+Zero is backed by a normal verified checkpoint. `.torpor/zero/` stores metadata, a file-state Merkle summary, and a human-readable summary, while the exact bytes still live in Torpor's object store and checkpoint manifests.
 
 When you need a portable archive, use:
 

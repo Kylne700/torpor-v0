@@ -21,7 +21,7 @@ Current V2 storage uses:
 
 Normal priority `5` checkpoints use verified compressed chunk packs as the recovery store.
 
-The zero baseline is metadata over a normal verified checkpoint. It does not create a separate restore truth and does not pin a portable archive unless the user explicitly asks for one.
+The zero baseline is metadata over a normal verified checkpoint's file state. It does not create a separate restore truth and does not pin a portable archive unless the user explicitly asks for one.
 
 Portable `workspace.tar.zst` archives are created explicitly:
 

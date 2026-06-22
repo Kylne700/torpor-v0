@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::branches::storage_safe_timeline_branch_id;
 use crate::checkpoints::create_checkpoint_with_priority;
-use crate::manifest::CheckpointManifest;
+use crate::manifest::{CheckpointFile, CheckpointManifest};
 use crate::project::Project;
 use crate::types::{BranchId, CheckpointId, Priority};
 use crate::{Result, TorporError};
@@ -139,7 +139,7 @@ impl ZeroManifest {
             source_checkpoint: checkpoint.checkpoint_id.clone(),
             file_count: checkpoint.files.len(),
             logical_size,
-            merkle_root: checkpoint.merkle_root.clone(),
+            merkle_root: zero_file_state_root(&checkpoint.files)?,
             checkpoint_manifest_hash: checkpoint.manifest_hash.clone(),
             zero_manifest_hash: String::new(),
         };
@@ -166,8 +166,6 @@ impl ZeroManifest {
             || self.file_count != expected.file_count
             || self.logical_size != expected.logical_size
             || self.merkle_root != expected.merkle_root
-            || self.checkpoint_manifest_hash != expected.checkpoint_manifest_hash
-            || self.zero_manifest_hash != expected.zero_manifest_hash
         {
             return Err(TorporError::Integrity(
                 "zero metadata does not match source checkpoint".to_string(),
@@ -205,6 +203,31 @@ impl ZeroManifest {
             .to_hex()
             .to_string())
     }
+}
+
+fn zero_file_state_root(files: &[CheckpointFile]) -> Result<String> {
+    #[derive(Serialize)]
+    struct FileState<'a> {
+        path: &'a str,
+        len: u64,
+        hash: &'a str,
+        chunks: &'a [String],
+    }
+
+    let mut states: Vec<FileState<'_>> = files
+        .iter()
+        .map(|file| FileState {
+            path: &file.path,
+            len: file.len,
+            hash: &file.hash,
+            chunks: &file.chunks,
+        })
+        .collect();
+    states.sort_by(|a, b| a.path.cmp(b.path));
+
+    Ok(blake3::hash(&serde_json::to_vec(&states)?)
+        .to_hex()
+        .to_string())
 }
 
 fn read_zero_manifest(project: &Project) -> Result<ZeroManifest> {

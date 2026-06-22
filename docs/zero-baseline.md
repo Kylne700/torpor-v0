@@ -37,15 +37,15 @@ torpor zero status
 torpor verify
 ```
 
-`torpor verify` checks that zero metadata still points to an existing verified checkpoint and that the zero Merkle data matches the source checkpoint.
+`torpor verify` checks that zero metadata still points to an existing verified checkpoint and that the zero Merkle data matches the source checkpoint's file state.
 
 ## Why Zero Is Metadata
 
 Zero is not a second source of truth.
 
-`.torpor/` remains the source of truth, and the source checkpoint remains the reconstructable state. Zero is a named baseline over that verified checkpoint.
+`.torpor/` remains the source of truth, and the source checkpoint remains the reconstructable state. Zero is a named baseline over that verified checkpoint's file-state recipe.
 
-This avoids a dangerous split where `.torpor/zero` and normal checkpoint manifests could disagree.
+This avoids a dangerous split where `.torpor/zero` and normal checkpoint file contents could disagree, while still allowing storage metadata such as pinned archive references to be added later.
 
 ## Portable Archives
 

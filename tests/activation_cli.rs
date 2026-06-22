@@ -575,6 +575,45 @@ fn verify_rejects_corrupt_zero_metadata() {
 }
 
 #[test]
+fn zero_verify_survives_pinning_archive_on_source_checkpoint() {
+    let dir = tempdir().unwrap();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["zero", "create"])
+        .assert()
+        .success();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args([
+            "pin-archive",
+            "--branch",
+            "main",
+            "--checkpoint",
+            "main-0001",
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .success()
+        .stdout(contains("verification passed: 1 checkpoint"));
+}
+
+#[test]
 fn setup_activates_project_and_writes_simple_mode_config() {
     let dir = tempdir().unwrap();
 
