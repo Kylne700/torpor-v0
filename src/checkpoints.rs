@@ -143,7 +143,7 @@ pub fn create_checkpoint_with_priority(
         return Err(error.into());
     }
 
-    Graph::open(project)?.append_for_branch(
+    let event = Graph::open(project)?.append_for_branch(
         Some(branch_id.clone()),
         EventKind::CheckpointCreated {
             checkpoint_id: checkpoint_id.clone(),
@@ -152,11 +152,14 @@ pub fn create_checkpoint_with_priority(
         },
     )?;
 
-    Ok(CreatedCheckpoint {
+    let created = CreatedCheckpoint {
         id: checkpoint_id,
         branch_id,
         manifest: verified_manifest,
-    })
+    };
+    crate::intelligence::record_checkpoint(project, &created, message, Some(&event.id))?;
+
+    Ok(created)
 }
 
 pub fn list_checkpoint_ids(project: &Project) -> Result<Vec<String>> {

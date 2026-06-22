@@ -36,6 +36,88 @@ fn activation_creates_intelligence_store() {
 }
 
 #[test]
+fn checkpoint_writes_compact_observations_without_unchanged_files() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+    fs::write(dir.path().join("stable.txt"), "stable").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "first"])
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "beta").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "second"])
+        .assert()
+        .success();
+
+    let observations =
+        fs::read_to_string(dir.path().join(".torpor/intelligence/observations.jsonl")).unwrap();
+    assert!(observations.contains("\"t\":\"checkpoint\""));
+    assert!(observations.contains("\"t\":\"file_changed\""));
+    assert!(observations.contains("\"path\":\"a.txt\""));
+    assert!(
+        !observations
+            .contains("\"path\":\"stable.txt\",\"from\":\"main-0001\",\"to\":\"main-0002\"")
+    );
+}
+
+#[test]
+fn checkpoint_rebuilds_file_and_checkpoint_indexes() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "alpha"])
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "beta").unwrap();
+    fs::write(dir.path().join("b.txt"), "bravo").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "beta"])
+        .assert()
+        .success();
+
+    let index: Value = serde_json::from_str(
+        &fs::read_to_string(dir.path().join(".torpor/intelligence/index.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(index["files"]["a.txt"]["changes"], 2);
+    assert_eq!(index["files"]["b.txt"]["changes"], 1);
+    assert!(
+        index["checkpoints"]["main-0002"]["changed_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "a.txt")
+    );
+}
+
+#[test]
 fn verify_rejects_corrupt_intelligence_jsonl() {
     let dir = tempdir().unwrap();
 

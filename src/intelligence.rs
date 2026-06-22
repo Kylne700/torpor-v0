@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::checkpoints::{manifest_file_path_key, validate_manifest_file_path};
+use crate::checkpoints::{
+    CreatedCheckpoint, list_checkpoint_ids_for_branch, manifest_file_path_key,
+    validate_manifest_file_path,
+};
+use crate::manifest::{CheckpointFile, CheckpointManifest};
 use crate::project::Project;
 use crate::types::{BranchId, CheckpointId};
 use crate::{Result, TorporError};
@@ -184,6 +188,37 @@ pub fn append_observation(project: &Project, kind: ObservationKind) -> Result<Ob
     Ok(observation)
 }
 
+pub fn record_checkpoint(
+    project: &Project,
+    checkpoint: &CreatedCheckpoint,
+    message: &str,
+    event_id: Option<&str>,
+) -> Result<()> {
+    let parent = previous_checkpoint_id(project, &checkpoint.branch_id, &checkpoint.id)?;
+    append_observation(
+        project,
+        ObservationKind::Checkpoint {
+            branch: checkpoint.branch_id.clone(),
+            id: checkpoint.id.clone(),
+            parent: parent.clone(),
+            msg: message.to_string(),
+            event: event_id.map(str::to_string),
+        },
+    )?;
+
+    let previous = match &parent {
+        Some(parent_id) => Some(read_checkpoint_manifest(
+            project,
+            &checkpoint.branch_id,
+            parent_id,
+        )?),
+        None => None,
+    };
+    record_file_differences(project, previous.as_ref(), &checkpoint.manifest)?;
+    refresh(project)?;
+    Ok(())
+}
+
 pub fn read_observations(project: &Project) -> Result<Vec<Observation>> {
     let path = observations_path(project);
     if !path.exists() {
@@ -223,6 +258,135 @@ pub fn refresh(project: &Project) -> Result<IntelligenceIndex> {
     write_index(project, &index)?;
     write_latest_report(project, &index)?;
     Ok(index)
+}
+
+fn previous_checkpoint_id(
+    project: &Project,
+    branch: &BranchId,
+    current: &CheckpointId,
+) -> Result<Option<CheckpointId>> {
+    let ids = list_checkpoint_ids_for_branch(project, branch)?;
+    let current_value = checkpoint_sequence(branch, current)?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| {
+            let checkpoint = CheckpointId::new(id);
+            let sequence = checkpoint_sequence(branch, &checkpoint).ok()?;
+            (sequence < current_value).then_some((sequence, checkpoint))
+        })
+        .max_by_key(|(sequence, _)| *sequence)
+        .map(|(_, checkpoint)| checkpoint))
+}
+
+fn checkpoint_sequence(branch: &BranchId, checkpoint: &CheckpointId) -> Result<u64> {
+    let prefix = format!("{}-", branch.as_str());
+    checkpoint
+        .as_str()
+        .strip_prefix(&prefix)
+        .ok_or_else(|| {
+            TorporError::Integrity(format!(
+                "checkpoint {} does not belong to branch {}",
+                checkpoint.as_str(),
+                branch.as_str()
+            ))
+        })?
+        .parse::<u64>()
+        .map_err(|error| {
+            TorporError::Integrity(format!(
+                "checkpoint {} has invalid sequence: {error}",
+                checkpoint.as_str()
+            ))
+        })
+}
+
+fn read_checkpoint_manifest(
+    project: &Project,
+    branch: &BranchId,
+    checkpoint: &CheckpointId,
+) -> Result<CheckpointManifest> {
+    CheckpointManifest::read_verified_manifest(
+        project
+            .torpor_dir
+            .join("timelines")
+            .join(branch.as_str())
+            .join("backups")
+            .join(checkpoint.as_str())
+            .join("manifest.json"),
+    )
+}
+
+fn record_file_differences(
+    project: &Project,
+    previous: Option<&CheckpointManifest>,
+    current: &CheckpointManifest,
+) -> Result<()> {
+    let previous_files = previous.map(files_by_path).unwrap_or_default();
+    let current_files = files_by_path(current);
+
+    for (path, current_file) in &current_files {
+        match previous_files.get(path) {
+            None => {
+                append_observation(
+                    project,
+                    ObservationKind::FileCreated {
+                        path: path.clone(),
+                        at: current.checkpoint_id.clone(),
+                        hash: current_file.hash.clone(),
+                    },
+                )?;
+            }
+            Some(previous_file) if previous_file.hash != current_file.hash => {
+                append_observation(
+                    project,
+                    ObservationKind::FileChanged {
+                        path: path.clone(),
+                        from: previous
+                            .expect("previous manifest exists when previous file exists")
+                            .checkpoint_id
+                            .clone(),
+                        to: current.checkpoint_id.clone(),
+                        old: previous_file.hash.clone(),
+                        new: current_file.hash.clone(),
+                    },
+                )?;
+            }
+            Some(_) => {}
+        }
+    }
+
+    if let Some(previous_manifest) = previous {
+        for path in previous_files.keys() {
+            if !current_files.contains_key(path) {
+                append_observation(
+                    project,
+                    ObservationKind::FileDeleted {
+                        path: path.clone(),
+                        at: current.checkpoint_id.clone(),
+                        last_seen: previous_manifest.checkpoint_id.clone(),
+                    },
+                )?;
+                append_observation(
+                    project,
+                    ObservationKind::Risk {
+                        path: path.clone(),
+                        why: "deleted_file".to_string(),
+                        score: 1,
+                        anchor: Some(current.checkpoint_id.as_str().to_string()),
+                    },
+                )?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn files_by_path(manifest: &CheckpointManifest) -> BTreeMap<String, CheckpointFile> {
+    manifest
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.clone()))
+        .collect()
 }
 
 fn write_index(project: &Project, index: &IntelligenceIndex) -> Result<()> {
