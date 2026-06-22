@@ -68,6 +68,69 @@ fn reveal_lists_checkpoint_ids() {
 }
 
 #[test]
+fn reveal_includes_intelligence_summary_at_level_two() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "alpha checkpoint"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["reveal", "--level", "2"])
+        .assert()
+        .success()
+        .stdout(contains("intelligence files: 1"))
+        .stdout(contains("intelligence risks: 0"));
+}
+
+#[test]
+fn reveal_still_reports_recovery_evidence_when_intelligence_store_is_missing() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("a.txt"), "alpha").unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "alpha checkpoint"])
+        .assert()
+        .success();
+
+    fs::remove_dir_all(dir.path().join(".torpor/intelligence")).unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["reveal", "--level", "3"])
+        .assert()
+        .success()
+        .stdout(contains("Recovery evidence level 3"))
+        .stdout(contains("known checkpoints: 1"))
+        .stdout(contains("intelligence unavailable:"));
+}
+
+#[test]
 fn reveal_level_one_keeps_the_advanced_compact_view() {
     let dir = tempdir().unwrap();
 

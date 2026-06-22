@@ -12,6 +12,7 @@ use crate::checkpoints::{
 };
 use crate::manifest::{CheckpointFile, CheckpointManifest};
 use crate::project::Project;
+use crate::restore::TravelResult;
 use crate::types::{BranchId, CheckpointId};
 use crate::{Result, TorporError};
 
@@ -219,6 +220,147 @@ pub fn record_checkpoint(
     Ok(())
 }
 
+pub fn record_travel(project: &Project, result: &TravelResult) -> Result<()> {
+    let from_checkpoint =
+        previous_checkpoint_id(project, &result.escape_branch, &result.escape_checkpoint)?
+            .unwrap_or_else(|| result.escape_checkpoint.clone());
+    let from = checkpoint_ref(&result.escape_branch, &from_checkpoint);
+    let to = checkpoint_ref(&result.target_branch, &result.target_checkpoint);
+    let escape = checkpoint_ref(&result.escape_branch, &result.escape_checkpoint);
+
+    append_observation(
+        project,
+        ObservationKind::Travel {
+            from,
+            to,
+            escape: escape.clone(),
+            branch: result.new_branch.id.clone(),
+        },
+    )?;
+    record_changed_before_escape_risks(project, result, escape)?;
+    refresh(project)?;
+    Ok(())
+}
+
+fn record_changed_before_escape_risks(
+    project: &Project,
+    result: &TravelResult,
+    escape_anchor: String,
+) -> Result<()> {
+    let target_manifest =
+        read_checkpoint_manifest(project, &result.target_branch, &result.target_checkpoint)?;
+    let escape_manifest =
+        read_checkpoint_manifest(project, &result.escape_branch, &result.escape_checkpoint)?;
+    let target_files = files_by_path(&target_manifest);
+    let escape_files = files_by_path(&escape_manifest);
+    let mut changed_paths = BTreeSet::new();
+
+    for (path, escape_file) in &escape_files {
+        let differs_from_target = target_files
+            .get(path)
+            .map(|target_file| target_file.hash != escape_file.hash)
+            .unwrap_or(true);
+        if differs_from_target {
+            changed_paths.insert(path.clone());
+        }
+    }
+
+    for path in target_files.keys() {
+        if !escape_files.contains_key(path) {
+            changed_paths.insert(path.clone());
+        }
+    }
+
+    for path in changed_paths.into_iter().take(20) {
+        append_observation(
+            project,
+            ObservationKind::Risk {
+                path,
+                why: "changed_before_escape".to_string(),
+                score: 2,
+                anchor: Some(escape_anchor.clone()),
+            },
+        )?;
+    }
+
+    Ok(())
+}
+
+pub fn record_archive_pinned(
+    project: &Project,
+    branch: BranchId,
+    checkpoint: CheckpointId,
+    archive: &str,
+) -> Result<()> {
+    append_observation(
+        project,
+        ObservationKind::ArchivePinned {
+            branch,
+            checkpoint,
+            archive: archive.to_string(),
+        },
+    )?;
+    refresh(project)?;
+    Ok(())
+}
+
+pub fn record_archive_exported(
+    project: &Project,
+    branch: BranchId,
+    checkpoint: CheckpointId,
+    archive: &str,
+) -> Result<()> {
+    append_observation(
+        project,
+        ObservationKind::ArchiveExported {
+            branch,
+            checkpoint,
+            archive: archive.to_string(),
+        },
+    )?;
+    refresh(project)?;
+    Ok(())
+}
+
+pub fn record_reveal(project: &Project, level: u8) -> Result<()> {
+    verify_intelligence(project)?;
+    let config = project.read_config()?;
+    append_observation(
+        project,
+        ObservationKind::Reveal {
+            level,
+            active_branch: BranchId::new(config.active_branch),
+        },
+    )?;
+    refresh(project)?;
+    Ok(())
+}
+
+pub fn intelligence_summary(project: &Project, level: u8) -> Result<Vec<String>> {
+    let index = rebuild_index(project)?;
+    let mut lines = Vec::new();
+    if level >= 2 {
+        lines.push(format!("intelligence files: {}", index.files.len()));
+        lines.push(format!("intelligence risks: {}", index.risks.len()));
+    }
+    if level >= 3 {
+        lines.push("risk paths:".to_string());
+        for risk in index.risks.iter().take(10) {
+            lines.push(format!("- {}: {} ({})", risk.path, risk.why, risk.score));
+        }
+    }
+    if level >= 4 {
+        lines.push("connected files:".to_string());
+        for (path, file) in index.files.iter().take(10) {
+            lines.push(format!("- {}: {} changes", path, file.changes));
+        }
+    }
+    if level >= 5 {
+        lines.push("intelligence source: .torpor/intelligence/observations.jsonl".to_string());
+    }
+    Ok(lines)
+}
+
 pub fn read_observations(project: &Project) -> Result<Vec<Observation>> {
     let path = observations_path(project);
     if !path.exists() {
@@ -258,6 +400,10 @@ pub fn refresh(project: &Project) -> Result<IntelligenceIndex> {
     write_index(project, &index)?;
     write_latest_report(project, &index)?;
     Ok(index)
+}
+
+fn checkpoint_ref(branch: &BranchId, checkpoint: &CheckpointId) -> String {
+    format!("{}/{}", branch.as_str(), checkpoint.as_str())
 }
 
 fn previous_checkpoint_id(

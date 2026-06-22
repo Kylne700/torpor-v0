@@ -56,6 +56,12 @@ pub fn export_checkpoint_archive(
     let archived_files = read_verified_workspace_archive(archive_path, &archive)?;
     verify_archive_matches_manifest_files(&archived_files, &manifest.files)?;
     verify_manifest_archives(&backup_dir, &manifest)?;
+    crate::intelligence::record_archive_exported(
+        project,
+        branch_id,
+        checkpoint_id,
+        archive.path.as_str(),
+    )?;
     Ok(archive)
 }
 
@@ -73,7 +79,14 @@ pub fn pin_checkpoint_archive(
         .find(|archive| archive.path == WORKSPACE_ARCHIVE_NAME)
     {
         read_verified_workspace_archive(&archive_path, archive)?;
-        return Ok(archive.clone());
+        let archive = archive.clone();
+        crate::intelligence::record_archive_pinned(
+            project,
+            branch_id,
+            checkpoint_id,
+            archive.path.as_str(),
+        )?;
+        return Ok(archive);
     }
 
     let files = workspace_archive_files_for_manifest(project, &manifest)?;
@@ -87,6 +100,12 @@ pub fn pin_checkpoint_archive(
     let verified_manifest =
         CheckpointManifest::read_verified_manifest(backup_dir.join("manifest.json"))?;
     verify_manifest_archives(&backup_dir, &verified_manifest)?;
+    crate::intelligence::record_archive_pinned(
+        project,
+        branch_id,
+        checkpoint_id,
+        archive.path.as_str(),
+    )?;
     Ok(archive)
 }
 

@@ -28,6 +28,13 @@ pub fn build_reveal_at_level(project: &Project, level: u8) -> Result<String> {
         }
     }
 
+    match crate::intelligence::record_reveal(project, level)
+        .and_then(|()| crate::intelligence::intelligence_summary(project, level))
+    {
+        Ok(intelligence_lines) => lines.extend(intelligence_lines),
+        Err(error) => lines.push(format!("intelligence unavailable: {error}")),
+    }
+
     if level >= 3 {
         lines.push(
             "guidance: verify listed manifests and object hashes before restore.".to_string(),

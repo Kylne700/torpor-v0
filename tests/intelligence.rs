@@ -357,6 +357,146 @@ fn append_rejects_other_multiline_and_oversized_payloads() {
     );
 }
 
+#[test]
+fn travel_records_escape_and_continuation_observations() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "broken").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "broken"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["travel", "--branch", "main", "--checkpoint", "main-0001"])
+        .assert()
+        .success();
+
+    let observations =
+        fs::read_to_string(dir.path().join(".torpor/intelligence/observations.jsonl")).unwrap();
+    assert!(observations.contains("\"t\":\"travel\""));
+    assert!(observations.contains("\"from\":\"main/main-0002\""));
+    assert!(observations.contains("\"to\":\"main/main-0001\""));
+    assert!(observations.contains("\"escape\":\"main/main-0003\""));
+    assert!(observations.contains("\"t\":\"risk\""));
+    assert!(observations.contains("\"path\":\"story.txt\""));
+    assert!(observations.contains("\"why\":\"changed_before_escape\""));
+}
+
+#[test]
+fn archive_and_reveal_write_observations() {
+    let dir = tempdir().unwrap();
+    let archive_path = dir.path().join("portable.tar.zst");
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args([
+            "pin-archive",
+            "--branch",
+            "main",
+            "--checkpoint",
+            "main-0001",
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args([
+            "export",
+            "--branch",
+            "main",
+            "--checkpoint",
+            "main-0001",
+            "--archive",
+            archive_path.to_str().unwrap(),
+        ])
+        .assert()
+        .success();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["reveal", "--level", "3"])
+        .assert()
+        .success();
+
+    let observations =
+        fs::read_to_string(dir.path().join(".torpor/intelligence/observations.jsonl")).unwrap();
+    assert!(observations.contains("\"t\":\"archive_pinned\""));
+    assert!(observations.contains("\"t\":\"archive_exported\""));
+    assert!(observations.contains("\"archive\":\"portable.tar.zst\""));
+    assert!(observations.contains("\"t\":\"reveal\""));
+}
+
+#[test]
+fn verify_validates_intelligence_without_appending_observations() {
+    let dir = tempdir().unwrap();
+
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("on")
+        .assert()
+        .success();
+
+    fs::write(dir.path().join("story.txt"), "safe").unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["save", "safe"])
+        .assert()
+        .success();
+
+    let observations_path = dir.path().join(".torpor/intelligence/observations.jsonl");
+    let before = fs::read_to_string(&observations_path).unwrap();
+    Command::cargo_bin("torpor")
+        .unwrap()
+        .current_dir(dir.path())
+        .arg("verify")
+        .assert()
+        .success();
+    let after = fs::read_to_string(observations_path).unwrap();
+
+    assert_eq!(after, before);
+}
+
 fn assert_integrity_error<T>(result: torpor::Result<T>, expected: &str) {
     match result {
         Err(TorporError::Integrity(message)) => assert!(

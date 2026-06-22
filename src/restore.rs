@@ -71,13 +71,15 @@ pub fn travel_to_checkpoint(
         new_branch: new_branch.id.clone(),
     })?;
 
-    Ok(TravelResult {
+    let result = TravelResult {
         target_branch,
         target_checkpoint,
         escape_branch,
         escape_checkpoint: escape_checkpoint_id,
         new_branch,
-    })
+    };
+    crate::intelligence::record_travel(project, &result)?;
+    Ok(result)
 }
 
 fn read_target_manifest(
