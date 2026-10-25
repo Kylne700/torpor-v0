@@ -1,3 +1,5 @@
+**Superseded by [Kylne700/torpor](https://github.com/Kylne700/torpor), a different design written in October 2026. Kept for history.**
+
 # Torpor
 
 > Local time travel for AI coding sessions.
